@@ -9,6 +9,7 @@ export interface Options {
  readonly?:boolean
  instructions?:string
  schema?:unknown
+ onCommentary?:(id:string,text:string)=>void
 }
 
 const instructions = `你是 Playloom 游戏制作助手。用中文简洁沟通。当前目录是独立的游戏项目，只在这里工作，不提交代码。
@@ -21,6 +22,7 @@ export function run(p:Session,cwd:string,prompt:string,images:string[],save:()=>
  const request=(id:number,method:string,params:unknown)=>send({id,method,params})
  let error='', done=false, turn='', stopping=false
  const output=new Map<string,number>()
+ const commentary=new Set<string>()
  const skills=options.skills??[]
  const guidance=skills.length?'\n根据当前任务自主选择相关 Skill，先读取对应的 SKILL.md，再按需要读取引用文件。不必逐个读取。usedSkills 仅填写本轮实际采用的 Playloom Skill 名称，未使用则返回空数组。':'\n若结构中有 usedSkills，请返回空数组。'
  function finish(status:string){
@@ -50,6 +52,8 @@ export function run(p:Session,cwd:string,prompt:string,images:string[],save:()=>
      if(id===2&&p.thread)p.resumedFailed=true
      return finish(m.error.message)
    }
+   if(a?.threadId&&a.threadId!==p.thread)return
+   if(turn&&a?.turnId&&a.turnId!==turn)return
    if(id===1){
      send({method:'initialized',params:{}})
      if(skills.length){
@@ -65,18 +69,24 @@ export function run(p:Session,cwd:string,prompt:string,images:string[],save:()=>
    }else if(id===2){
      p.thread=result.thread.id
      p.status='正在构思'
-     request(3,'turn/start',{threadId:p.thread,outputSchema:options.schema,input:[{type:'text',text:prompt},...images.map(path=>({type:'localImage',path}))]})
+     request(3,'turn/start',{threadId:p.thread,cwd,outputSchema:options.schema,input:[{type:'text',text:prompt},...images.map(path=>({type:'localImage',path}))]})
    }else if(id===3)turn=result.turn.id
    else if(method==='thread/tokenUsage/updated'&&a.tokenUsage.modelContextWindow){
      p.context=a.tokenUsage.last.totalTokens/a.tokenUsage.modelContextWindow
    }else if(method==='item/started'){
      const item=a.item
+     if(item.type==='agentMessage'&&item.phase==='commentary')commentary.add(item.id)
      p.status=({commandExecution:'执行命令',fileChange:'修改文件',agentMessage:'正在回复',reasoning:'正在思考'} as Record<string,string>)[item.type]||'制作中'
    }else if(method==='item/agentMessage/delta'||(method==='item/completed'&&a.item.type==='agentMessage')){
      const key=a.itemId??a.item.id
      if(!output.has(key))output.set(key,p.messages.push({text:''})-1)
      const msg=p.messages[output.get(key)!]
      msg.text=a.delta!=null?msg.text+a.delta:a.item.text
+     const completed=method==='item/completed'
+     const phase=completed?a.item.phase:undefined
+     if(commentary.has(key)||phase==='commentary'||(completed&&!phase&&!/^(?:[\[{]|```)/.test(msg.text.trimStart()))){
+       options.onCommentary?.(key,msg.text)
+     }
    }else if(method==='turn/plan/updated'){
      p.steps=a.plan.map((s:any)=>(s.status==='completed'?'✓ ':'○ ')+s.step)
    }else if(method==='item/completed'&&a.item.type==='commandExecution'&&a.item.exitCode===0){

@@ -153,7 +153,8 @@ listen(port,async(req,res,path)=>{
    }
    persist(p)
  }else if(action==='progress'){
-   res.end(JSON.stringify({busy:p.busy,status:p.status,steps:p.steps,tasks:p.tasks}))
+   const messageStart=Math.max(0,p.messages.findLastIndex(message=>message.user))
+   res.end(JSON.stringify({busy:p.busy,status:p.status,steps:p.steps,tasks:p.tasks,messageStart,messages:p.messages.slice(messageStart)}))
    return
  }else if(action==='history'){
    res.end(JSON.stringify({tasks:history(base),memory:memory(base)}))

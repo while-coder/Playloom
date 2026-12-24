@@ -11,7 +11,7 @@ export interface Session {
  thread?:string
  context?:number
  resumedFailed?:boolean
- messages:{user?:boolean,text:string,images?:string[]}[]
+ messages:{user?:boolean,text:string,images?:string[],task?:string}[]
  steps:string[]
  status:string
  busy:boolean

@@ -114,6 +114,7 @@ export function start(p:Project,base:string,text:string,images:string[],pin:stri
  function call(task:Task,cwd:string,prompt:string,options:Options,thread?:string){
    return new Promise<Session>(resolve=>{
      const session:Session={thread,busy:true,messages:[],steps:[],status:'连接中',revision:0}
+     const commentary=new Map<string,Project['messages'][number]>()
      task.available=skills.map(s=>s.name)
      task.state='执行中';task.status=session.status
      update()
@@ -127,7 +128,15 @@ export function start(p:Project,base:string,text:string,images:string[],pin:stri
          active.delete(cancel)
          resolve(session)
        }else if(changed)update()
-     },{...options,skills})
+     },{...options,skills,onCommentary:(id,text)=>{
+       const message=commentary.get(id)
+       if(message)message.text=text
+       else if(text.trim()){
+         const entry={text,task:task.title}
+         commentary.set(id,entry)
+         p.messages.push(entry)
+       }
+     }})
      active.add(cancel)
    })
  }
@@ -158,7 +167,7 @@ export function start(p:Project,base:string,text:string,images:string[],pin:stri
    record(base,task)
    update()
  }
- const context=()=>JSON.stringify({项目:p.name,记忆:memory(base),最近对话:p.messages.slice(-7).map(m=>[m.user?'用户':'助手',m.text.slice(-1200)])})
+ const context=()=>JSON.stringify({项目:p.name,记忆:memory(base),最近对话:p.messages.filter(m=>!m.task).slice(-7).map(m=>[m.user?'用户':'助手',m.text.slice(-1200)])})
  async function processRequest(){
    const control=add('需求分析与任务分派')
    const pinned=features.find(f=>f.id===pin)
@@ -203,8 +212,8 @@ export function start(p:Project,base:string,text:string,images:string[],pin:stri
          const prompt=[context(),'原始请求：'+text,'当前功能：'+a.feature,'本功能交接：'+(feature?.summary||'首次制作'),
            '已完成的相关工作：'+reports.join('\n'),'只负责本任务：'+a.instruction,
            folder?'本功能专属目录 '+folder+'，维护其中的 design.md（规则、配置、资源和代码入口），专属素材存放在其 assets/。已有引用保持有效。':'',
-           parallel?'工作区仅含你的文件。原工程只读路径 '+base+'。仅修改本功能专属目录和当前目录这些文件：'+a.files.join('、')+'。由平台负责合入，不维护其他文档。':
-           '本次工作目录为 '+base+'，忽略历史工作目录。',contract].join('\n')
+           ...(parallel?['工作区仅含你的文件。原工程只读路径 '+base+'。仅修改本功能专属目录和当前目录这些文件：'+a.files.join('、')+'。由平台负责合入，不维护其他文档。']:[]),
+           contract].join('\n')
          const {value,session}=await execute<Result>(task,cwd,prompt,{schema:resultSchema,
            instructions:parallel?'你是 Playloom 游戏功能开发者。只在本次工作目录写入分配的文件，原工程只读。使用相对资源路径，静态 Web 游戏，无外部依赖。禁止提交。':undefined},feature)
          return {task,cwd,feature,value,session}

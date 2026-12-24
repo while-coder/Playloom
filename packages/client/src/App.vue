@@ -7,6 +7,7 @@ import {gameTitle} from './gameTitle'
 import Skills from './Skills.vue'
 const skillsOpen=ref(false)
 type View=Project & {url:string,files:{name:string,size:number}[]}
+type Progress=Pick<Project,'busy'|'status'|'steps'|'tasks'|'messages'> & {messageStart:number}
 const p=ref<View>(),list=ref<Pick<Project,'id'|'name'|'busy'>[]>([])
 const drawer=ref(false),tab=ref('游戏'),filter=ref('全部'),mobile=ref(false)
 const draft=ref(''),images=ref<string[]>([]),upload=ref<HTMLInputElement>(),sending=ref(false)
@@ -53,13 +54,20 @@ function report(e:unknown){error.value=String(e)}
 getCurrentInstance()!.appContext.config.errorHandler=report
 function leave(){return original.value===source.value||confirm('放弃尚未保存的编辑？')}
 function reset(){selected.value=source.value=original.value=''}
+function followsChat(){
+ return !chat.value||chat.value.scrollHeight-chat.value.scrollTop-chat.value.clientHeight<90
+}
+async function scrollChat(id:string){
+ await nextTick()
+ if(id===current)chat.value?.scrollTo(0,chat.value.scrollHeight)
+}
 async function sync(action='',data?:unknown){
  const id=current,n=++serial
  const result:View=await api(id+action,data)
  if(n!==serial||id!==current)return
- const scroll=!chat.value||chat.value.scrollHeight-chat.value.scrollTop-chat.value.clientHeight<90||action==='/chat'
+ const scroll=followsChat()||action==='/chat'
  p.value=result
- if(scroll){await nextTick();chat.value?.scrollTo(0,chat.value.scrollHeight)}
+ if(scroll)await scrollChat(id)
 }
 async function open(id=''){
  if(sending.value||!leave())return
@@ -144,14 +152,23 @@ onMounted(async()=>{
    try{
      if(p.value?.busy&&!sending.value){
        const id=current,n=serial
-       const progress=await api(id+'/progress')
-       if(current===id&&serial===n){
-         if(progress.busy)Object.assign(p.value,progress)
-         else await sync()
+       const {messageStart,messages,...progress}:Progress=await api(id+'/progress')
+       const project=p.value
+       if(current===id&&serial===n&&project){
+         if(!progress.busy||messageStart>project.messages.length)await sync()
+         else{
+           Object.assign(project,progress)
+           if(project.messages.length!==messageStart+messages.length||
+             messages.some((message,index)=>message.text!==project.messages[messageStart+index]?.text)){
+             const scroll=followsChat()
+             project.messages.splice(messageStart,project.messages.length-messageStart,...messages)
+             if(scroll)await scrollChat(id)
+           }
+         }
        }
      }
    }catch(e){report(e)}
-   setTimeout(poll,650)
+   setTimeout(poll,p.value?.busy?280:650)
  }
  poll()
 })
@@ -177,8 +194,8 @@ onMounted(async()=>{
     <button v-if="has('game-design.md')" class="card" @click="edit('game-design.md')"><FileText/>游戏设计文档<i></i>↗</button>
     <button v-if="!has('editor.html') && has('config.json')" class="card" @click="edit('config.json')"><Code2/>玩法参数<i></i>↗</button>
    </article>
-   <article v-for="m in p.messages" :class="{user:m.user}">
-    <em v-if="!m.user"><Spool/> Playloom</em>
+   <article v-for="(m,index) in p.messages" :key="index" :class="{user:m.user}">
+    <em v-if="!m.user"><Spool/> {{m.task?'Codex · '+m.task:'Playloom'}}</em>
     <img v-for="im in m.images" :src="p.url+pathUrl(im)">{{m.text}}
    </article>
    <button v-if="has('editor.html')" class="card" @click="customEditor"><Gamepad2/>游戏专用编辑器<i></i>↗</button>
