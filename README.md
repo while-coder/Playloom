@@ -7,7 +7,16 @@ pnpm install
 pnpm dev
 ```
 
-打开 http://127.0.0.1:4173/ 。点击「新建游戏」直接进入空白对话，发送首条消息时根据内容创建项目目录并开始制作。用《游戏名》指定名称，或由首句自动提取。Enter 发送，Shift + Enter 换行。可上传图片作为对话参考。右侧可试玩、查看资源、修改文件，顶部可导出 ZIP。解压后通过静态 HTTP 服务运行游戏。
+打开 http://127.0.0.1:4173/ 。点击「新建游戏」直接进入空白对话，发送首条消息时根据内容创建项目目录并开始调研。用《游戏名》指定名称，或由首句自动提取。Enter 发送，Shift + Enter 换行。可上传图片作为对话参考。右侧可试玩、查看资源、修改文件，顶部可导出 ZIP。解压后通过静态 HTTP 服务运行游戏。
+
+## 新游戏流程
+
+1. 首页的「灵感」与「润色」在浏览器内随机组合。提交后才会调用 Codex，先搜索公开资料并提出与玩法、维度、画风、设备相关的问题。没有可核验的来源时会注明。
+2. 在右侧选择答案，或直接在对话框回复。未选项交给系统决定。系统推荐引擎、编写游戏介绍并生成效果图，保存为 `game-intro.md` 和 `concept.png`。
+3. 点击「重新生成」或发送修改意见可更换方案。刷新后仍可查看待确认的方案。只有点击「确认并开始制作」才会进入资源制作与开发。
+4. Codex 根据方案和现有素材制作资源，再交给开发任务接入。联网、图像、3D、Spine 和音效能力取决于本机工具、插件及授权。效果图生成失败时可重试。旧项目继续使用原有制作流程。
+
+## 项目结构
 
 - `packages/server` 是 TypeScript 后端，入口为 `src/index.ts`，HTTP 路由和预览在 `src/httpServer.ts`。`src/project` 管理项目目录、项目状态、制作流程和项目存档。`src/codex` 管理 Codex 进程和对话存档。编译产物位于 `packages/server/build`。
 - `packages/client` 是 Vue 前端，入口为 src/main.ts。静态产物位于根目录 dist。客户端只通过 workspace 依赖引用服务端的类型契约。
@@ -19,7 +28,7 @@ pnpm dev
 
 ## VS Code 调试
 
-用 VS Code 打开工作区根目录，首次使用先执行 `pnpm install`。按 F5 会构建带源码映射的前端，随后启动 TypeScript 服务并打开 Edge。服务端可在 `src/httpServer.ts`、`src/project/projectWorkflow.ts` 或 `src/codex/codexThread.ts` 中设置断点。修改代码后重新启动调试。
+用 VS Code 打开工作区根目录，首次使用先执行 `pnpm install`。按 F5 会构建带源码映射的前端，随后启动 TypeScript 服务并打开 Chrome。调试浏览器使用独立的 `.debug/chrome` 用户目录，停止服务端调试时会一并关闭。服务端可在 `src/httpServer.ts`、`src/project/projectWorkflow.ts` 或 `src/codex/codexThread.ts` 中设置断点。修改代码后重新启动调试。
 
 调试地址为 http://127.0.0.1:4174/ ，构建产物位于 .debug/dist。F5 调试与正常启动使用同一项目目录，请避免两个实例同时操作同一项目。
 

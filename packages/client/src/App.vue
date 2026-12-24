@@ -2,8 +2,10 @@
 import {ref,computed,nextTick,onMounted,getCurrentInstance} from 'vue'
 import {Spool,Layers,Plus,ArrowUp,Square,Paperclip,ChevronDown,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft} from 'lucide-vue-next'
 import type {Project,Task,Feature} from '@playloom/server/contracts'
-import {Lightbulb} from 'lucide-vue-next'
+import {inspire,polish} from './inspiration'
+import {Lightbulb,Undo2} from 'lucide-vue-next'
 import {gameTitle} from './gameTitle'
+import ConceptPanel from './ConceptPanel.vue'
 import Skills from './Skills.vue'
 const skillsOpen=ref(false)
 type View=Project & {url:string,files:{name:string,size:number}[]}
@@ -30,9 +32,18 @@ const selected=ref(''),source=ref(''),original=ref(''),error=ref('')
 const chat=ref<HTMLElement>(),screen=ref<HTMLElement>(),frame=ref<HTMLIFrameElement>()
 const dialog=ref<HTMLDialogElement>(),title=ref('')
 const composer=ref<HTMLTextAreaElement>(),pending=ref<File[]>([])
-const prompts=['做一款《云端邮差》，驾驶小飞机在浮岛间投递信件，躲过风暴。','做一款《月光花园》，合成发光植物，点亮夜晚的庭院。','做一款《深海寻宝》，操控潜艇穿越珊瑚礁，收集宝石。']
-function inspire(){
- draft.value=prompts[(prompts.indexOf(draft.value)+1)%prompts.length]
+const suggestion=ref<{original:string,generate:typeof inspire}>()
+function suggest(generate:typeof inspire){
+ const previous=suggestion.value
+ const original=previous?.generate===generate?previous.original:draft.value
+ suggestion.value={original,generate}
+ draft.value=generate(original)
+ composer.value?.focus()
+}
+function undoSuggestion(){
+ if(!suggestion.value)return
+ draft.value=suggestion.value.original
+ suggestion.value=undefined
  composer.value?.focus()
 }
 const tabs=[['游戏',Gamepad2],['资源',Layers],['编辑器',Code2]] as const
@@ -72,7 +83,7 @@ async function sync(action='',data?:unknown){
 async function open(id=''){
  if(sending.value||!leave())return
  current=id;location.hash=id||'new';drawer.value=false;p.value=undefined
- pending.value=[];uploadOwner.value=''
+ pending.value=[];uploadOwner.value='';suggestion.value=undefined
  pin.value=assetOwner.value=panel.value='';archive.value=[];notes.value={}
  reset();draft.value='';images.value=[];filter.value='全部';tab.value='游戏'
  if(id)await sync()
@@ -86,6 +97,16 @@ function nameDialog(){
 async function submitName(){
  await sync('/name',{name:title.value})
  dialog.value?.close()
+}
+async function approve(version:string){
+ if(sending.value||p.value?.busy||draft.value.trim()||images.value.length||!leave())return
+ sending.value=true
+ try{await sync('/approve',{version})}
+ finally{sending.value=false}
+}
+function submitConcept(text:string){
+ draft.value=[text,draft.value.trim()].filter(Boolean).join('\n')
+ return send()
 }
 async function send(){
  if(!draft.value.trim()||sending.value||p.value?.busy||!leave())return
@@ -101,6 +122,7 @@ async function send(){
      await uploadFile(pending.value[0])
      pending.value.shift()
    }
+   if(p.value?.concept&&p.value.concept.phase!=='approved')tab.value='游戏'
    await sync('/chat',{text:draft.value,images:images.value,feature:pin.value})
    draft.value='';images.value=[]
  }finally{sending.value=false}
@@ -179,7 +201,7 @@ onMounted(async()=>{
  <button v-if="p" title="重命名" @click="nameDialog()"><Pencil/></button>
  <i></i><button title="Skill 管理" @click="skillsOpen=true"><Sparkles/>Skills</button>
  <button :disabled="sending" @click="open()"><Plus/>新建游戏</button>
- <a v-if="p" class="primary" :href="'/api/'+p.id+'/zip'"><Download/>导出游戏</a>
+ <a v-if="p&&has('index.html')" class="primary" :href="'/api/'+p.id+'/zip'"><Download/>导出游戏</a>
 </header>
 <Skills v-if="skillsOpen" :project="p?.id" @close="skillsOpen=false"/>
 <main v-if="p">
@@ -203,7 +225,7 @@ onMounted(async()=>{
   <button v-if="p.status" class="progress" @click="showPanel('当前任务')"><span :class="{pulse:p.busy}"></span>{{p.status}}<i></i>{{p.tasks?.filter(t=>t.state==='完成').length}} / {{p.tasks?.length}} <ChevronDown/></button>
   <footer>
    <button v-for="(im,j) in images" @click="images.splice(j,1)"><img :src="p.url+pathUrl(im)"><X/></button>
-   <textarea :disabled="sending" v-model="draft" placeholder="描述游戏，或告诉我怎么改…" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
+   <textarea :disabled="sending" v-model="draft"  :placeholder="p.concept?.phase==='review'?'描述修改意见，发送后重新生成方案…':p.concept?.phase==='questions'?'回复你的偏好，或补充要求…':'描述游戏，或告诉我怎么改…'" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
    <div class="row"><input hidden multiple ref="upload" type="file" @change="attach">
     <button title="添加素材" :disabled="p.busy||sending" @click="uploadOwner=pin;upload?.click()"><Paperclip/></button>
     <select v-model="pin" title="指定本轮维护的功能" :disabled="p.busy||sending"><option value="">自动识别</option><option v-for="f in p.features" :value="f.id">{{f.name}}</option></select>
@@ -222,7 +244,10 @@ onMounted(async()=>{
    </template>
   </div>
   <div v-if="tab==='游戏'" class="stage" ref="screen">
-   <iframe v-if="has('index.html')" ref="frame" sandbox="allow-scripts allow-same-origin allow-pointer-lock" :key="p.revision" :src="p.url" :class="{mobile}"></iframe>
+   <ConceptPanel v-if="p.concept&&p.concept.phase!=='approved'" :key="p.id+(p.concept.version||p.concept.phase)"
+    :concept="p.concept" :url="p.url" :busy="p.busy||sending" :status="p.status"
+    :editing="!!draft.trim()||!!images.length" @submit="submitConcept" @approve="approve"/>
+   <iframe v-else-if="has('index.html')" ref="frame" sandbox="allow-scripts allow-same-origin allow-pointer-lock" :key="p.revision" :src="p.url" :class="{mobile}"></iframe>
    <div v-else class="empty"><Gamepad2 :size="54"/><h2>{{p.busy?'正在制作游戏…':'等待第一个创意'}}</h2>生成 index.html 后将在这里预览</div>
   </div>
   <div v-else-if="tab==='资源'" class="assets">
@@ -251,13 +276,15 @@ onMounted(async()=>{
  <h1>想做一款什么游戏？</h1>
  <div class="first-chat">
   <div class="row"><button v-for="(file,j) in pending" :disabled="sending" @click="pending.splice(j,1)">{{file.name}} <X/></button></div>
-  <textarea ref="composer" v-model="draft" :disabled="sending" placeholder="描述你想要的游戏…" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
+  <textarea ref="composer" v-model="draft" @input="suggestion=undefined" :disabled="sending" placeholder="描述你想要的游戏…" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
   <div class="row">
    <input hidden multiple ref="upload" type="file" @change="attach">
    <button title="添加素材" :disabled="sending" @click="upload?.click()"><Plus/></button>
-   <button title="换一个游戏灵感" :disabled="sending" @click="inspire"><Lightbulb/>灵感</button>
-   <i></i><small v-if="sending">正在创建游戏…</small>
-   <button class="round" title="发送并创建游戏" :disabled="sending||!draft.trim()" @click="send"><ArrowUp/></button>
+   <button title="换一个游戏灵感" :disabled="sending" @click="suggest(inspire)"><Lightbulb/>灵感</button>
+   <button title="随机补充引导和操作反馈" :disabled="sending||!draft.trim()" @click="suggest(polish)"><Sparkles/>润色</button>
+   <button v-if="suggestion" title="恢复原文" :disabled="sending" @click="undoSuggestion"><Undo2/></button>
+   <i></i><small v-if="sending">正在创建项目…</small>
+   <button class="round" title="提交需求并调研" :disabled="sending||!draft.trim()" @click="send"><ArrowUp/></button>
   </div>
  </div>
 </div>

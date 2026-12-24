@@ -41,10 +41,24 @@ export class ManagedProject {
     this.store.save(this.state)
   }
 
-  chat(text: string, images: string[], feature?: string) {
+  approve(version: string) {
     this.requireIdle()
-    const paths = images.map(name => localFile(this.store.gameFolder, name))
-    const job = startWorkflow(this.codex, this.store, this.state, {text, images, paths, feature})
+    const concept = this.state.concept
+    if (concept?.phase !== 'review' || !version || version !== concept.version || !concept.proposal) {
+      throw Error('方案已更新，请刷新后重新确认')
+    }
+    localFile(this.store.gameFolder, 'concept.png')
+    this.chat('确认当前游戏介绍和效果图，开始制作。', [], undefined, true)
+  }
+
+  chat(text: string, images: string[], feature?: string, approved = false) {
+    this.requireIdle()
+    const concept = this.state.concept
+    const references = concept && concept.phase !== 'approved'
+      ? [...new Set([...this.state.messages.flatMap(m => m.user ? m.images ?? [] : []), ...images])]
+      : images
+    const paths = references.map(name => localFile(this.store.gameFolder, name))
+    const job = startWorkflow(this.codex, this.store, this.state, {text, images, paths, references, feature, approved})
     this.job = job
     void job.done.catch(error => {
       this.state.busy = false
@@ -88,6 +102,9 @@ export class ManagedProject {
 
   saveFile(name: string, text: string) {
     this.requireIdle()
+    if (this.state.concept && this.state.concept.phase !== 'approved' && name === 'game-intro.md') {
+      throw Error('请通过对话修改待确认的方案')
+    }
     this.writeGameFile(name, text)
   }
 
@@ -165,7 +182,7 @@ export class ProjectManager {
     }
     const store = new ProjectStore(folder)
     mkdirSync(store.gameFolder)
-    const state: Project = {id, name, saverIds: [], messages: [], busy: false, status: '', steps: [], revision: 0}
+    const state: Project = {id, name, concept:{phase:"research"}, saverIds: [], messages: [], busy: false, status: '', steps: [], revision: 0}
     store.save(state)
     this.projects.set(id, new ManagedProject(state, store))
     return state

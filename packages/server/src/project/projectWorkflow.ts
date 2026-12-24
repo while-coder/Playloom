@@ -4,6 +4,7 @@ import {join,dirname,resolve,sep} from 'node:path'
 import type {CodexOptions,CodexThread} from '../codex/codexThread.ts'
 import type {CodexManager} from '../codex/codexManager.ts'
 import type {CodexRun,Session,Task,Project,Feature} from '../contracts.ts'
+import {prepareConcept} from './concept.ts'
 import {catalog} from '../skills.ts'
 import {memoryKeys,type ProjectStore} from './projectStore.ts'
 
@@ -68,10 +69,19 @@ function transfer(from:string,to:string,paths:string[]){
  }
 }
 
-export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,request:{text:string,images:string[],paths:string[],feature?:string}){
+export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,request:{text:string,images:string[],paths:string[],references:string[],feature?:string,approved:boolean}){
  const {text,images,paths,feature:pin}=request
- const attachments=paths.map((path,index)=>({path,name:images[index]}))
+ const attachments=paths.map((path,index)=>({path,name:request.references[index]}))
  const base=store.gameFolder
+ const concept=p.concept
+ if(request.approved&&concept?.phase==='review'){
+   concept.phase='approved'
+   attachments.push({path:join(base,'concept.png'),name:'concept.png'})
+ }
+ const brief=concept?.phase==='approved'?'已确认的游戏方案：'+JSON.stringify(concept.proposal)+
+   '。遵循已选引擎，运行依赖随游戏本地交付，参考 game-intro.md 和 concept.png。':''
+ const demand=request.approved?'\n请立即按方案制作可玩游戏。原始要求和反馈：'+
+   JSON.stringify(p.messages.filter(m=>m.user).map(m=>m.text)):text
  const skills=catalog(store.folder).skills.filter(s=>s.enabled)
  const skillGuidance=skills.length
    ? '\n根据当前任务自主选择相关 Skill，先读取对应的 SKILL.md，再按需要读取引用文件。不必逐个读取。usedSkills 仅填写本轮实际采用的 Playloom Skill 名称，未使用则返回空数组。'
@@ -134,6 +144,9 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      const session=await call(task,thread,kind,cwd,prompt,options)
      if(cancelled||session.status!=='已完成')throw Error(session.status)
      const value=JSON.parse(session.messages.findLast(message=>!message.user)?.text||'') as T & {usedSkills?:string[]}
+     if(options.search && !session.searched && value && typeof value==='object' && 'sources' in value){
+       value.sources=[]
+     }
      task.reported=skills.filter(s=>value.usedSkills?.includes(s.name)).map(s=>s.name)
      return value
    }catch(e){
@@ -149,12 +162,46 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
  }
  const context=()=>JSON.stringify({项目:p.name,记忆:store.readMemory(),最近对话:p.messages.filter(m=>!m.task).slice(-7).map(m=>[m.user?'用户':'助手',m.text.slice(-1200)])})
  async function processRequest(){
-   const control=add('需求分析与任务分派')
+   if(concept&&concept.phase!=='approved'){
+     return prepareConcept(p,base,async <T>(title:string,cwd:string,prompt:string,options:CodexOptions,finish:(result:T)=>string)=>{
+       p.status=title
+       const task=add(title)
+       const result=await execute<T>(task,'planner',cwd,prompt,options)
+       try{
+         if(cancelled)throw Error('已停止')
+         complete(task,finish(result))
+       }catch(error){
+         task.state='失败';task.status=String(error)
+         throw error
+       }
+     })
+   }
+   let assets=''
+   if(request.approved){
+     p.status='制作游戏资源'
+     const task=add(p.status)
+     const result=await execute<{files:string[],note:string}>(task,'feature',base,brief+'\n'+demand,{
+       instructions:`你是游戏资源制作人员。按已确认的资源计划和效果图，先检查用户已有素材，只在 assets/ 中制作实际需要的原创素材，不写游戏代码，不提交。
+按需制作 PNG 图片、GLB 模型、Spine 骨骼动画（需有授权的工具与运行时）、音效。生成音效只用 Sound 插件，不可用则省略并注明。不要生成音乐。
+优先复用合适的用户文件。核实路径、格式与内容，files 列出实际交付或复用的项目相对路径。note 说明用途、接入方法、授权、缺失与替代方案。若资源适合由引擎运行时绘制，可明确交由后续开发。用中文。`,
+       schema:object({usedSkills,files:{type:'array',items:str},note:str})
+     })
+     task.files=result.files.filter(file=>file && !file.startsWith('/') && !file.includes('..') && existsSync(join(base,file)))
+     assets='资源交接：'+task.files.join('、')+'\n'+result.note
+     complete(task,assets)
+   }
+   p.status='需求分析与任务分派'
+   const control=add(p.status)
    const pinned=features.find(f=>f.id===pin)
    const plan=await execute<Plan>(control,'planner',base,
      context()+'\n功能列表（名称、功能目录、摘要）：'+JSON.stringify(features.map(f=>[f.name,'features/'+f.id,f.summary.slice(0,150)]))+
-     (pinned?'\n用户指定本次只处理「'+pinned.name+'」，返回一个任务或直接回答。':'')+'\n用户需求：'+text,
+     (pinned?'\n用户指定本次只处理「'+pinned.name+'」，返回一个任务或直接回答。':'')+'\n'+brief+'\n'+assets+'\n用户需求：'+demand+
+     (request.approved?'\n必须安排实际制作。复用已交付素材，安排缺失资源补充、加载和验收。':''),
      {readonly:true,instructions:planner,schema:planSchema})
+   if(request.approved&&!plan.tasks.length){
+     control.state='失败';control.status='未生成开发任务，请重试'
+     throw Error(control.status)
+   }
    complete(control,plan.answer||plan.tasks.map(a=>a.title).join('、'))
    if(!plan.tasks.length)return plan.answer
    for(const a of plan.tasks){
@@ -189,7 +236,8 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
            transfer(base,cwd,[...a.files,...ownedFiles(join(base,folder),folder+'/')])
          }
          if(folder)mkdirSync(join(cwd,folder,'assets'),{recursive:true})
-         const prompt=[context(),'原始请求：'+text,'当前功能：'+a.feature,'本功能交接：'+(feature?.summary||'首次制作'),
+         const prompt=[context(),brief,assets,'原始请求：'+demand,
+           '按本任务需要制作并接入原创图片、GLB 模型、Spine 动画与音效。优先复用用户素材。Spine 仅使用获许可的工具和运行时。新音效仅用 Sound 插件，不可用则省略并说明。逐项验证资源加载和实际表现，缺失项如实说明。','当前功能：'+a.feature,'本功能交接：'+(feature?.summary||'首次制作'),
            '已完成的相关工作：'+reports.join('\n'),'只负责本任务：'+a.instruction,
            folder?'本功能专属目录 '+folder+'，维护其中的 design.md（规则、配置、资源和代码入口），专属素材存放在其 assets/。已有引用保持有效。':'',
            ...(parallel?['工作区仅含你的文件。原工程只读路径 '+base+'。仅修改本功能专属目录和当前目录这些文件：'+a.files.join('、')+'。由平台负责合入，不维护其他文档。']:[]),
@@ -228,7 +276,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    return result
  }
  const done=processRequest().then(reply=>{
-   p.messages.push({text:reply});p.status='已完成'
+   p.messages.push({text:reply});p.status=concept?.phase==='questions'?'等待回答':concept?.phase==='review'?'等待确认':'已完成'
  }).catch(e=>{
    p.status=cancelled?'已停止':'任务失败'
    p.messages.push({text:cancelled?'任务已停止。':String(e)})

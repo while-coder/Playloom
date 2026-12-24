@@ -83,8 +83,17 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
       send({id,result:{turn:{id:'active'}}})
       return
     }
-    const plan = params.outputSchema?.properties.tasks
-    const value = plan ? {tasks:[{feature:'game',title:'work',instruction:'build',files:[],stage:1}]} : {summary:'ok',reply:'done'}
+    const schema = params.outputSchema?.properties
+    const plan = schema?.tasks
+    if (schema?.questions && process.argv.includes('web_search="live"')) {
+      send({method:'item/completed',params:{item:{type:'webSearch'}}})
+    }
+    if (schema?.note && !schema.files && !process.env.PLAYLOOM_TEST_NO_IMAGE) {
+      require('node:fs').writeFileSync('concept.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
+    }
+    const value = schema?.questions ? {research:'参考玩法',sources:['https://example.org','javascript:bad'],questions:[{title:'视角',options:['2D','3D']}]} :
+      schema?.engine ? {engine:'Phaser',reason:'2D',introduction:'跳跃',assets:'精灵',visual:'剪纸'} :
+      schema?.note ? {files:[],note:'绘制'} : plan ? {tasks:[{feature:'game',title:'work',instruction:'build',files:[],stage:1}]} : {summary:'ok',reply:'done'}
     send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:params.input[0].text.includes('rotate')?85:20},modelContextWindow:100}}})
     send({method:'item/completed',params:{item:{type:'agentMessage',id:'message',text:JSON.stringify(value)}}})
     send({method:'turn/completed',params:{turn:{status:'completed'}}})
@@ -142,10 +151,45 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     assert.equal(project.state.status, '已完成', JSON.stringify(project.state.messages))
   }
   const first = projects.get(id)
-  await chat(first, 'build')
+  async function settle(project, phase) {
+    while (project.state.busy) await delay(10)
+    assert.equal(project.state.concept.phase,phase,JSON.stringify(project.state.messages))
+    assert.equal(project.state.features?.length ?? 0,0)
+    assert.equal(existsSync(join(project.store.gameFolder,'index.html')),false)
+  }
+  assert.throws(() => first.approve('fake'), /方案已更新/)
+  first.chat('build', [])
+  await settle(first,'questions')
+  assert.deepEqual(first.state.concept.sources,['https://example.org'])
+  first.chat('2D', [])
+  await settle(first,'review')
+  const oldVersion = first.state.concept.version
+  assert.ok(first.readFile('game-intro.md').includes('Phaser'))
+  assert.ok(existsSync(join(first.store.gameFolder,'concept.png')))
+  process.env.PLAYLOOM_TEST_NO_IMAGE='1'
+  try {
+    first.chat('调整画面', [])
+    await settle(first,'questions')
+    assert.equal(first.state.status,'任务失败')
+    assert.throws(() => first.approve(oldVersion), /方案已更新/)
+  } finally {
+    delete process.env.PLAYLOOM_TEST_NO_IMAGE
+  }
+  first.chat('换一个方案', [])
+  await settle(first,'review')
+  assert.throws(() => first.approve(oldVersion), /方案已更新/)
+  const reopenedProject = new ProjectManager(games).get(id)
+  assert.equal(reopenedProject.state.concept.version,first.state.concept.version)
+  const planningRuns=first.conversations().length
+  first.approve(reopenedProject.state.concept.version)
+  while (first.state.busy) await delay(10)
+  assert.equal(first.state.status,'已完成',JSON.stringify(first.state.messages))
+  assert.equal(first.state.concept.phase,'approved')
+  assert.throws(() => first.approve(reopenedProject.state.concept.version), /方案已更新/)
+  assert.equal(first.state.tasks[0].title,'制作游戏资源')
   const feature = first.state.features[0]
   assert.notEqual(feature.saverId, feature.id)
-  assert.equal(first.state.tasks[1].saverId, feature.saverId)
+  assert.equal(first.state.tasks[2].saverId, feature.saverId)
   assert.equal(existsSync(join(first.store.metadataFolder, 'conversations')), false)
   const archive = join(first.store.folder, '.playloom', 'savers', feature.saverId)
   for (const file of ['info.json', 'message.jsonl']) assert.ok(existsSync(join(archive, file)))
@@ -157,7 +201,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.equal(runs.length, 3)
   assert.equal(runs[0].thread, runs[1].thread)
   assert.notEqual(runs[1].thread, runs[2].thread)
-  assert.equal(moved.conversations().length, 4)
+  assert.equal(moved.conversations().length, planningRuns + 5)
   const retry = codex.get('retry')
   retry.saver.importArchive(root, 'missing', {name:'retry', thread:'expired'})
   const retried = await retry.send('finish')

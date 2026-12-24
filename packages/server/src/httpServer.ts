@@ -116,6 +116,7 @@ export class PlayloomServer {
       else {
         project.requireIdle()
         if (action === 'chat') project.chat(data.text, data.images || [], data.feature)
+        else if (action === 'approve') project.approve(data.version)
         else if (action === 'upload') {
           const name = decodeURIComponent(req.headers.filename as string)
           res.end(JSON.stringify(project.upload(name, await body(req), req.headers.feature)))

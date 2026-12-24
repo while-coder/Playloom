@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Playloom: 全栈调试 (Node + Edge)",
+      "name": "Playloom: 全栈调试 (Node + Chrome)",
       "type": "node",
       "request": "launch",
       "cwd": "${workspaceFolder}",
@@ -13,13 +13,22 @@
         "PLAYLOOM_DIST": ".debug/dist"
       },
       "console": "internalConsole",
+      "internalConsoleOptions": "openOnSessionStart",
       "outputCapture": "std",
       "skipFiles": ["<node_internals>/**", "**/node_modules/**"],
       "serverReadyAction": {
-        "pattern": "Playloom (http://127\\.0\\.0\\.1:[0-9]+)",
-        "action": "debugWithEdge",
-        "uriFormat": "%s/",
-        "webRoot": "${workspaceFolder}/.debug/dist",
+        "pattern": "Playloom http://127\\.0\\.0\\.1:4174\\b",
+        "action": "startDebugging",
+        "config": {
+          "name": "Playloom: Chrome",
+          "type": "chrome",
+          "request": "launch",
+          "url": "http://127.0.0.1:4174/",
+          "webRoot": "${workspaceFolder}/.debug/dist",
+          "userDataDir": "${workspaceFolder}/.debug/chrome",
+          "runtimeArgs": ["--disable-background-mode"],
+          "cleanUp": "wholeBrowser"
+        },
         "killOnServerStop": true
       }
     }

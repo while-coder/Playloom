@@ -7,6 +7,7 @@ export interface SkillInfo {
  custom:boolean
 }
 export interface Session {
+ searched?:boolean
  reads?:string[]
  thread?:string
  context?:number
@@ -18,7 +19,16 @@ export interface Session {
  busy:boolean
  revision:number
 }
+export interface Concept {
+ phase:'research'|'questions'|'review'|'approved'
+ research?:string
+ sources?:string[]
+ questions?:{title:string,options:string[]}[]
+ proposal?:{engine:string,reason:string,introduction:string,assets:string,visual:string}
+ version?:string
+}
 export interface Project {
+ concept?:Concept
  saverIds:string[]
  messages:Session['messages']
  steps:string[]

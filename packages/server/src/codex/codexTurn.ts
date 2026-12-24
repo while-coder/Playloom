@@ -7,6 +7,7 @@ import type {CodexEvent} from './conversationSaver.ts'
 export interface CodexOptions {
   skills?: SkillInfo[]
   readonly?: boolean
+  search?: boolean
   instructions?: string
   schema?: unknown
 }
@@ -52,7 +53,8 @@ export class CodexTurn {
     this.record = record
     this.session = {thread, busy: true, messages: [], steps: [], status: '连接中', revision: 0}
     this.skills = input.options.skills ?? []
-    this.child = spawn('codex', ['app-server', '--listen', 'stdio://'], {cwd: input.cwd, windowsHide: true})
+    this.child = spawn('codex', ['app-server', '--listen', 'stdio://',
+      ...(input.options.search ? ['-c', 'web_search="live"'] : [])], {cwd: input.cwd, windowsHide: true})
     const child = this.child
     let stderr = ''
 
@@ -213,7 +215,8 @@ export class CodexTurn {
         (step.status === 'completed' ? '✓ ' : '○ ') + step.step)
     } else if (method === 'item/completed') {
       const item = params.item
-      if (item.type === 'agentMessage') this.message({type: 'message', id: item.id, text: item.text, phase: item.phase})
+      if (item.type === 'webSearch') session.searched = true
+      else if (item.type === 'agentMessage') this.message({type: 'message', id: item.id, text: item.text, phase: item.phase})
       else if (item.type === 'commandExecution' && item.exitCode === 0) this.recordSkillReads(item)
       else if (item.type === 'fileChange') session.revision++
       else return
