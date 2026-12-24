@@ -5,6 +5,7 @@ import type {Project,Task,Feature} from '@playloom/server/contracts'
 import {inspire,polish} from './inspiration'
 import {Lightbulb,Undo2} from 'lucide-vue-next'
 import {gameTitle} from './gameTitle'
+import ChatActivity from './ChatActivity.vue'
 import ConceptPanel from './ConceptPanel.vue'
 import Skills from './Skills.vue'
 const skillsOpen=ref(false)
@@ -179,13 +180,17 @@ onMounted(async()=>{
        if(current===id&&serial===n&&project){
          if(!progress.busy||messageStart>project.messages.length)await sync()
          else{
+           const scroll=followsChat()
            Object.assign(project,progress)
            if(project.messages.length!==messageStart+messages.length||
-             messages.some((message,index)=>message.text!==project.messages[messageStart+index]?.text)){
-             const scroll=followsChat()
+             messages.some((message,index)=>{
+               const old=project.messages[messageStart+index]
+               return message.text!==old?.text || (message.tools || message.plan) &&
+                 JSON.stringify(message)!==JSON.stringify(old)
+             })){
              project.messages.splice(messageStart,project.messages.length-messageStart,...messages)
-             if(scroll)await scrollChat(id)
            }
+           if(scroll)await scrollChat(id)
          }
        }
      }
@@ -216,10 +221,19 @@ onMounted(async()=>{
     <button v-if="has('game-design.md')" class="card" @click="edit('game-design.md')"><FileText/>游戏设计文档<i></i>↗</button>
     <button v-if="!has('editor.html') && has('config.json')" class="card" @click="edit('config.json')"><Code2/>玩法参数<i></i>↗</button>
    </article>
-   <article v-for="(m,index) in p.messages" :key="index" :class="{user:m.user}">
+   <template v-for="(m,index) in p.messages" :key="index">
+   <ChatActivity v-if="m.tools || m.plan" :message="m"/>
+   <article v-else :class="{user:m.user}">
     <em v-if="!m.user"><Spool/> {{m.task?'Codex · '+m.task:'Playloom'}}</em>
     <img v-for="im in m.images" :src="p.url+pathUrl(im)">{{m.text}}
    </article>
+   </template>
+   <div v-if="p.busy" class="chat-progress">
+    <div v-for="task in p.tasks?.filter(t=>t.state==='执行中')" :key="task.id">
+     <span class="pulse"/> {{task.title}} · {{task.status}}
+     <div v-for="step in task.steps.filter(s=>s.startsWith('›'))">{{step}}</div>
+    </div>
+   </div>
    <button v-if="has('editor.html')" class="card" @click="customEditor"><Gamepad2/>游戏专用编辑器<i></i>↗</button>
   </section>
   <button v-if="p.status" class="progress" @click="showPanel('当前任务')"><span :class="{pulse:p.busy}"></span>{{p.status}}<i></i>{{p.tasks?.filter(t=>t.state==='完成').length}} / {{p.tasks?.length}} <ChevronDown/></button>

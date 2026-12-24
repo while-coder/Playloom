@@ -76,3 +76,4 @@ header.fresh,.welcome{color-scheme:light;color:#202b41;background:#f8f9fb;border
 .first-chat button{overflow-wrap:anywhere;max-width:100%}
 @media(max-width:760px){.first-chat{max-width:100%;padding:15px}.welcome{padding-top:15vh}.welcome h1{margin-bottom:7vh}}
 .mask{z-index:5}.usage{font-size:12px;color:var(--accent);padding:6px 0}
+.chat-progress{color:var(--soft);font-size:13px;overflow-wrap:anywhere;line-height:2}

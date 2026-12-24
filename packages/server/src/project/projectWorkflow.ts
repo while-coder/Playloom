@@ -3,7 +3,7 @@ import {existsSync,mkdirSync,writeFileSync,copyFileSync,realpathSync,readdirSync
 import {join,dirname,resolve,sep} from 'node:path'
 import type {CodexOptions,CodexThread} from '../codex/codexThread.ts'
 import type {CodexManager} from '../codex/codexManager.ts'
-import type {CodexRun,Session,Task,Project,Feature} from '../contracts.ts'
+import type {ChatMessage,ToolActivity,CodexRun,Session,Task,Project,Feature} from '../contracts.ts'
 import {prepareConcept} from './concept.ts'
 import {catalog} from '../skills.ts'
 import {memoryKeys,type ProjectStore} from './projectStore.ts'
@@ -106,6 +106,9 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
  }
  async function call(task:Task,thread:CodexThread,kind:CodexRun['kind'],cwd:string,prompt:string,options:CodexOptions){
    const commentary=new Map<string,Project['messages'][number]>()
+   const tools=new Map<string,ToolActivity>()
+   let group:ChatMessage|undefined
+   let plan:ChatMessage|undefined
    task.available=skills.map(s=>s.name)
    task.state='执行中';task.status='连接中'
    update()
@@ -114,6 +117,13 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      task.reads=session.reads
      if(session.note)task.note=session.note
      task.status=session.status
+     if(task.steps!==session.steps && (plan || session.steps.length)){
+       if(!plan){
+         plan={task:task.title,text:'执行计划'}
+         p.messages.push(plan)
+       }
+       plan.plan=session.steps
+     }
      task.steps=session.steps
      if(changed&&session.busy)update()
    }
@@ -121,6 +131,19 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      taskId:task.id,kind,title:task.title,
      cwd,prompt,images:attachments,
      options:{...options,skills,instructions:(options.instructions??developer)+skillGuidance},onChange:sync,
+     onTool:activity=>{
+       const existing=tools.get(activity.id)
+       if(existing){
+         Object.assign(existing,activity,{detail:activity.detail.trim() || existing.detail})
+       }else{
+         if(!group || p.messages.at(-1)!==group){
+           group={task:task.title,text:'工具调用',tools:[]}
+           p.messages.push(group)
+         }
+         group.tools!.push(activity)
+         tools.set(activity.id,activity)
+       }
+     },
      onCommentary:(id,text,completed)=>{
        const message=commentary.get(id)
        if(message)message.text=text
@@ -131,6 +154,10 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        }
        if(completed&&commentary.has(id))store.save(p)
      },
+   }).finally(()=>{
+     for(const tool of tools.values()){
+       if(tool.state==='执行中')tool.state=cancelled?'已停止':'中断'
+     }
    })
    sync(session)
    return session

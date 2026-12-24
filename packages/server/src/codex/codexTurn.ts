@@ -1,7 +1,8 @@
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process'
 import {join, resolve} from 'node:path'
 import {createInterface} from 'node:readline'
-import type {CodexMessage, Session, SkillInfo} from '../contracts.ts'
+import {toolActivity} from './activity.ts'
+import type {ToolActivity, CodexMessage, Session, SkillInfo} from '../contracts.ts'
 import type {CodexEvent} from './conversationSaver.ts'
 
 export interface CodexOptions {
@@ -18,6 +19,7 @@ export interface TurnInput {
   images: {path: string, name: string}[]
   options: CodexOptions
   onChange?: (session: Session) => void
+  onTool?: (activity: ToolActivity) => void
   onCommentary?: (id: string, text: string, completed: boolean) => void
 }
 
@@ -207,14 +209,18 @@ export class CodexTurn {
     } else if (method === 'item/started') {
       const item = params.item
       if (item.type === 'agentMessage' && item.phase) this.phases.set(item.id, item.phase)
-      session.status = itemStatus[item.type] || '制作中'
+      const activity = toolActivity(item, false, this.input.cwd)
+      if (activity) this.input.onTool?.(activity)
+      session.status = activity?.label || itemStatus[item.type] || '制作中'
     } else if (method === 'item/agentMessage/delta') {
       this.message({type: 'delta', id: params.itemId, text: params.delta})
     } else if (method === 'turn/plan/updated') {
       session.steps = params.plan.map((step: {status: string, step: string}) =>
-        (step.status === 'completed' ? '✓ ' : '○ ') + step.step)
+        (step.status === 'completed' ? '✓ ' : step.status === 'inProgress' ? '› ' : '○ ') + step.step)
     } else if (method === 'item/completed') {
       const item = params.item
+      const activity = toolActivity(item, true, this.input.cwd)
+      if (activity) this.input.onTool?.(activity)
       if (item.type === 'webSearch') session.searched = true
       else if (item.type === 'agentMessage') this.message({type: 'message', id: item.id, text: item.text, phase: item.phase})
       else if (item.type === 'commandExecution' && item.exitCode === 0) this.recordSkillReads(item)

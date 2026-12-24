@@ -52,7 +52,7 @@ test('workflows link savers across restarts and moves', {skip: process.platform 
   writeFileSync(join(root, 'codex'), `#!/usr/bin/env node
 const send = msg => console.log(JSON.stringify(msg))
 let thread
-require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+require('node:readline').createInterface({input:process.stdin}).on('line', async line => {
   const {id,method,params} = JSON.parse(line)
   if (id===1 || id===5) send({id,result:{}})
   if (id===2) {
@@ -86,7 +86,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     const schema = params.outputSchema?.properties
     const plan = schema?.tasks
     if (schema?.questions && process.argv.includes('web_search="live"')) {
-      send({method:'item/completed',params:{item:{type:'webSearch'}}})
+      const item={type:'commandExecution',id:'cmd',command:'node check.js --token=private'}
+      send({method:'turn/plan/updated',params:{plan:[{step:'检查素材',status:'inProgress'}]}})
+      send({method:'item/started',params:{item}})
+      if(params.input[0].text.includes('stop-tools')) return
+      await new Promise(resolve=>setTimeout(resolve,100))
+      send({method:'item/completed',params:{item:{...item,exitCode:1,aggregatedOutput:'private'}}})
+      send({method:'item/completed',params:{item:{type:'webSearch',id:'search',query:'游戏玩法'}}})
+      send({method:'item/completed',params:{item:{type:'fileChange',id:'files',changes:[{kind:{type:'add'},path:process.cwd()+'/game.js'}]}}})
+      send({method:'turn/plan/updated',params:{plan:[{step:'检查素材',status:'completed'}]}})
+      send({method:'item/completed',params:{item:{type:'agentMessage',phase:'commentary',id:'progress',text:'已检查素材'}}})
     }
     if (schema?.note && !schema.files && !process.env.PLAYLOOM_TEST_NO_IMAGE) {
       require('node:fs').writeFileSync('concept.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
@@ -159,7 +168,20 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   }
   assert.throws(() => first.approve('fake'), /方案已更新/)
   first.chat('build', [])
+  while(first.state.busy && !first.progress().messages.some(m=>m.tools)) await delay(5)
+  const live=first.progress().messages
+  assert.equal(live.find(m=>m.tools).tools[0].state,'执行中')
+  assert.deepEqual(live.find(m=>m.plan).plan,['› 检查素材'])
   await settle(first,'questions')
+  const messages=first.state.messages
+  const group=messages.find(m=>m.tools)
+  assert.deepEqual(group.tools.map(t=>t.state),['失败','完成','完成'])
+  assert.match(group.tools[0].detail,/node.*退出码 1/)
+  assert.equal(group.tools[2].detail,'新增 game.js')
+  assert.doesNotMatch(JSON.stringify(group),/private/)
+  assert.deepEqual(messages.filter(m=>m.plan).map(m=>m.plan),[['✓ 检查素材']])
+  assert.equal(messages.at(-2).text,'已检查素材')
+  assert.deepEqual(new ProjectManager(games).get(id).state.messages,messages)
   assert.deepEqual(first.state.concept.sources,['https://example.org'])
   first.chat('2D', [])
   await settle(first,'review')
@@ -202,6 +224,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.equal(runs[0].thread, runs[1].thread)
   assert.notEqual(runs[1].thread, runs[2].thread)
   assert.equal(moved.conversations().length, planningRuns + 5)
+  right.chat('stop-tools', [])
+  while(right.state.busy && !right.progress().messages.some(m=>m.tools)) await delay(5)
+  right.stop()
+  while(right.state.busy) await delay(5)
+  assert.equal(right.state.messages.find(m=>m.tools).tools[0].state,'已停止')
   const retry = codex.get('retry')
   retry.saver.importArchive(root, 'missing', {name:'retry', thread:'expired'})
   const retried = await retry.send('finish')

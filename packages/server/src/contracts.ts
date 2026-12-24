@@ -6,6 +6,20 @@ export interface SkillInfo {
  enabled:boolean
  custom:boolean
 }
+export interface ToolActivity {
+ id:string
+ label:string
+ detail:string
+ state:'执行中'|'完成'|'失败'|'已停止'|'中断'
+}
+export interface ChatMessage {
+ user?:boolean
+ text:string
+ images?:string[]
+ task?:string
+ tools?:ToolActivity[]
+ plan?:string[]
+}
 export interface Session {
  searched?:boolean
  reads?:string[]
@@ -13,7 +27,7 @@ export interface Session {
  context?:number
  note?:string
  resumedFailed?:boolean
- messages:{user?:boolean,text:string,images?:string[],task?:string}[]
+ messages:ChatMessage[]
  steps:string[]
  status:string
  busy:boolean

@@ -31,6 +31,11 @@ export class ManagedProject {
         store.saveTask(task)
       }
     }
+    for (const message of state.messages) {
+      for (const tool of message.tools ?? []) {
+        if (tool.state === '执行中') tool.state = '中断'
+      }
+    }
     state.busy = false
     state.status = '上次任务已中断'
     store.save(state)
