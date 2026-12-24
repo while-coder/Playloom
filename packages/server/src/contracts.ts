@@ -10,6 +10,7 @@ export interface Session {
  reads?:string[]
  thread?:string
  context?:number
+ note?:string
  resumedFailed?:boolean
  messages:{user?:boolean,text:string,images?:string[],task?:string}[]
  steps:string[]
@@ -17,7 +18,13 @@ export interface Session {
  busy:boolean
  revision:number
 }
-export interface Project extends Omit<Session,'thread'|'context'|'resumedFailed'> {
+export interface Project {
+ saverIds:string[]
+ messages:Session['messages']
+ steps:string[]
+ status:string
+ busy:boolean
+ revision:number
  id:string
  name:string
  features?:Feature[]
@@ -26,8 +33,7 @@ export interface Project extends Omit<Session,'thread'|'context'|'resumedFailed'
 export interface Feature {
  id:string
  name:string
- thread?:string
- context?:number
+ saverId?:string
  summary:string
 }
 export interface Task {
@@ -37,7 +43,7 @@ export interface Task {
  id:string
  title:string
  feature?:string
- thread?:string
+ saverId?:string
  stage:number
  files:string[]
  status:string
@@ -45,5 +51,34 @@ export interface Task {
  note?:string
  reply?:string
  steps:string[]
+}
+
+export interface CodexConversationEntry {
+ id:string
+ updatedAt:number
+}
+
+export interface CodexConversation {
+ id:string
+ runs:CodexRun[]
+}
+
+export interface CodexRun {
+ id:string
+ taskId:string
+ kind:'chat'|'planner'|'feature'|'integration'
+ title:string
+ thread?:string
+ startedAt:number
+ finishedAt?:number
+ status:string
+ messages:CodexMessage[]
+}
+
+export interface CodexMessage {
+ role:'user'|'assistant'
+ text:string
+ images?:string[]
+ phase?:'commentary'|'final_answer'
 }
 

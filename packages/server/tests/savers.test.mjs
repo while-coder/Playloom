@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {test} from 'node:test'
+import {setTimeout as delay} from 'node:timers/promises'
+import {ProjectManager} from '../src/project/projectManager.ts'
+
+function setup(t) {
+  const root = mkdtempSync(join(tmpdir(), 'playloom-'))
+  t.after(() => rmSync(root, {recursive: true, force: true}))
+  const games = join(root, 'games')
+  return {root, games, projects: new ProjectManager(games)}
+}
+
+test('legacy projects with the same local IDs get independent savers', t => {
+  const {games} = setup(t)
+  for (const id of ['one', 'two']) {
+    const folder = join(games, id)
+    mkdirSync(join(folder, 'game'), {recursive: true})
+    const old = join(folder, '.playloom', 'conversations')
+    mkdirSync(old, {recursive: true})
+    writeFileSync(join(old, 'plan.jsonl'), JSON.stringify({
+      type: 'start', id: 'run', taskId: 'task', kind: 'planner', title: 'plan', startedAt: 1,
+      message: {role: 'user', text: id},
+    }))
+    writeFileSync(join(folder, 'project.json'), JSON.stringify({
+      id, name: id, features: [{id: 'feature', name: 'game', thread: id, context: 0.85}],
+      tasks: [{id: 'task', conversationId: 'plan'}],
+    }))
+  }
+  const projects = new ProjectManager(games)
+  const one = projects.get('one')
+  const id = one.state.tasks[0].saverId
+  assert.equal(one.conversations(id).runs[0].messages[0].text, 'one')
+  assert.equal(projects.get('two').conversations(id), undefined)
+  assert.equal(one.conversations().length, 2)
+  assert.doesNotMatch(JSON.stringify(one.state), /thread|context|conversationId/)
+  const reopened = new ProjectManager(games).get('one')
+  assert.deepEqual(reopened.state, one.state)
+  assert.equal(reopened.conversations().length, 2)
+})
+
+test('workflows link savers across restarts and moves', {skip: process.platform === 'win32', timeout: 10000}, async t => {
+  const {root, games, projects} = setup(t)
+  const codex = projects.get(projects.create('left').id).codex
+  const right = projects.get(projects.create('right').id)
+  assert.notEqual(codex, right.codex)
+  const path = process.env.PATH
+  t.after(() => {process.env.PATH = path})
+  process.env.PATH = root + ':' + path
+  writeFileSync(join(root, 'codex'), `#!/usr/bin/env node
+const send = msg => console.log(JSON.stringify(msg))
+let thread
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const {id,method,params} = JSON.parse(line)
+  if (id===1 || id===5) send({id,result:{}})
+  if (id===2) {
+    if (params.threadId === 'expired') return send({id,error:{message:'expired'}})
+    thread = params.threadId || require('node:crypto').randomUUID()
+    send({id,result:{thread:{id:thread}}})
+  }
+  if (method==='turn/interrupt') {
+    send({method:'turn/completed',params:{turn:{status:'interrupted'}}})
+  }
+  if (method==='turn/steer') {
+    const text = params.input[0].text
+    if (params.threadId!==thread || params.expectedTurnId!=='active' || params.input[0].type!=='text')
+      return send({id,error:{message:'wrong target'}})
+    if (text==='reject') return send({id,error:{message:'steer rejected'}})
+    if (text==='stale') return send({id,result:{turnId:'old'}})
+    if (text==='hold') return
+    send({id,result:{turnId:'active'}})
+    if (text==='finish') {
+      send({method:'item/completed',params:{item:{type:'agentMessage',id:'message',text:'done'}}})
+      send({method:'turn/completed',params:{turn:{status:'completed'}}})
+    }
+  }
+  if (id===3) {
+    if (params.input[0].text === 'pause') return
+    if (params.input[0].text === 'steer-test') {
+      send({method:'turn/started',params:{threadId:thread,turn:{id:'active'}}})
+      send({id,result:{turn:{id:'active'}}})
+      return
+    }
+    const plan = params.outputSchema?.properties.tasks
+    const value = plan ? {tasks:[{feature:'game',title:'work',instruction:'build',files:[],stage:1}]} : {summary:'ok',reply:'done'}
+    send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:params.input[0].text.includes('rotate')?85:20},modelContextWindow:100}}})
+    send({method:'item/completed',params:{item:{type:'agentMessage',id:'message',text:JSON.stringify(value)}}})
+    send({method:'turn/completed',params:{turn:{status:'completed'}}})
+  }
+})
+`, {mode: 0o755})
+  const guided = codex.create()
+  await assert.rejects(guided.steer('idle'), /没有正在执行/)
+  const work = guided.send('steer-test')
+  await Promise.all([guided.steer('first'), guided.steer('second')])
+  await assert.rejects(guided.steer(' '), /不能为空/)
+  await assert.rejects(guided.steer('reject'), /steer rejected/)
+  await assert.rejects(guided.steer('stale'), /不匹配/)
+  await guided.steer('finish')
+  assert.equal((await work).status, '已完成')
+  const saved = guided.read().runs
+  assert.equal(saved.length, 1)
+  assert.deepEqual(saved[0].messages.map(m => [m.role, m.text]), [
+    ['user','steer-test'], ['user','first'], ['user','second'], ['user','finish'], ['assistant','done'],
+  ])
+  const next = guided.send('steer-test')
+  await guided.steer('ready')
+  const unconfirmed = assert.rejects(guided.steer('hold'), /未获确认/)
+  guided.stop()
+  await assert.rejects(guided.steer('late'), /正在停止|没有正在执行/)
+  await unconfirmed
+  assert.equal((await next).status, '已停止')
+  assert.deepEqual(guided.read().runs[1].messages.map(m => m.text), ['steer-test', 'ready'])
+  const request = {
+    kind:'planner', title:'test', taskId:'task', cwd:root, prompt:'pause', images:[], options:{},
+    onChange() {}, onCommentary() {},
+  }
+  const thread = codex.get('paused')
+  const running = thread.send(request)
+  assert.equal(thread.read().runs[0].status, '执行中')
+  await assert.rejects(codex.get('paused').send(request), /正在运行/)
+  const other = right.codex.get('paused').send('finish')
+  thread.stop()
+  assert.equal((await running).status, '已停止')
+  assert.equal((await other).status, '已完成')
+  assert.equal(right.conversations('paused').runs[0].messages[0].text, 'finish')
+  assert.equal(codex.read('paused').runs[0].messages[0].text, 'pause')
+  assert.equal(thread, codex.get('paused'))
+  assert.notEqual(thread.saver, right.codex.get('paused').saver)
+  assert.equal((await thread.send('first')).status, '已完成')
+  assert.equal((await thread.send('second')).status, '已完成')
+  const history = thread.read().runs
+  assert.equal(history.length, 3)
+  assert.ok(history[1].thread)
+  assert.equal(history[1].thread, history[2].thread)
+  const {id} = projects.create('first')
+  async function chat(project, text) {
+    project.chat(text, [])
+    while (project.state.busy) await delay(10)
+    assert.equal(project.state.status, '已完成', JSON.stringify(project.state.messages))
+  }
+  const first = projects.get(id)
+  await chat(first, 'build')
+  const feature = first.state.features[0]
+  assert.notEqual(feature.saverId, feature.id)
+  assert.equal(first.state.tasks[1].saverId, feature.saverId)
+  assert.equal(existsSync(join(first.store.metadataFolder, 'conversations')), false)
+  const archive = join(first.store.folder, '.playloom', 'savers', feature.saverId)
+  for (const file of ['info.json', 'message.jsonl']) assert.ok(existsSync(join(archive, file)))
+  renameSync(first.store.folder, join(games, 'moved'))
+  const moved = new ProjectManager(games).get(id)
+  await chat(moved, 'rotate')
+  await chat(moved, 'again')
+  const {runs} = moved.conversations(feature.saverId)
+  assert.equal(runs.length, 3)
+  assert.equal(runs[0].thread, runs[1].thread)
+  assert.notEqual(runs[1].thread, runs[2].thread)
+  assert.equal(moved.conversations().length, 4)
+  const retry = codex.get('retry')
+  retry.saver.importArchive(root, 'missing', {name:'retry', thread:'expired'})
+  const retried = await retry.send('finish')
+  assert.equal(retried.status, '已完成')
+  assert.equal(codex.read('retry').runs.length, 2)
+  assert.doesNotMatch(readFileSync(join(games, 'moved', 'project.json'), 'utf8'), /"thread"|"context"|"conversationId"/)
+  assert.ok(moved.history().tasks.every(task => task.saverId && !task.thread))
+})

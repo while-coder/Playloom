@@ -267,7 +267,7 @@ onMounted(async()=>{
  <template v-if="panel==='功能'">
   <p v-if="!p.features?.length">首次制作时自动建立功能线程。之后可以在聊天框指定要继续维护的功能。</p>
   <section v-for="f in p.features" :key="f.id">
-   <b>{{f.name}}</b><p>{{f.summary}}</p><small>{{f.thread||'尚无已完成的线程'}} {{f.context?Math.round(f.context*100)+'%':''}}</small>
+   <b>{{f.name}}</b><p>{{f.summary}}</p><small>{{f.saverId?'存档 '+f.saverId:'暂无存档'}}</small>
    <div class="row"><button @click="pin=f.id;panel=''">继续维护</button>
     <button v-if="has('features/'+f.id+'/design.md')" @click="panel='';edit('features/'+f.id+'/design.md')">设计文档</button>
     <button @click="assetsFor(f)">查看资源</button></div>
@@ -284,7 +284,7 @@ onMounted(async()=>{
     <div v-if="task.reported?.length">AI 报告使用 · {{task.reported.join('、')}}</div>
    </div>
    <div v-for="s in task.steps">{{s}}</div><p v-if="task.note">{{task.note}}</p>
-   <small>{{task.thread}}</small>
+   <small v-if="task.saverId">存档 {{task.saverId}}</small>
   </section>
   <p v-if="!(panel==='当前任务'?p.tasks:archive)?.length">暂无任务</p>
  </template>

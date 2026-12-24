@@ -9,17 +9,17 @@ pnpm dev
 
 打开 http://127.0.0.1:4173/ 。点击「新建游戏」直接进入空白对话，发送首条消息时根据内容创建项目目录并开始制作。用《游戏名》指定名称，或由首句自动提取。Enter 发送，Shift + Enter 换行。可上传图片作为对话参考。右侧可试玩、查看资源、修改文件，顶部可导出 ZIP。解压后通过静态 HTTP 服务运行游戏。
 
-- `packages/server` 是 TypeScript 后端，入口为 src/index.ts。编译产物位于 packages/server/build。
+- `packages/server` 是 TypeScript 后端，入口为 `src/index.ts`，HTTP 路由和预览在 `src/httpServer.ts`。`src/project` 管理项目目录、项目状态、制作流程和项目存档。`src/codex` 管理 Codex 进程和对话存档。编译产物位于 `packages/server/build`。
 - `packages/client` 是 Vue 前端，入口为 src/main.ts。静态产物位于根目录 dist。客户端只通过 workspace 依赖引用服务端的类型契约。
 - `pnpm dev` 构建前端并运行 TypeScript 服务。修改源码后重新运行。生产方式使用 `pnpm build` 后执行 `pnpm start`。
 - `pnpm check` 检查两端类型。单独构建可用 `pnpm --filter @playloom/client build` 或 `pnpm --filter @playloom/server build`。
 - 默认工作目录为应用目录下的 `./games/`，例如 E:\Playloom\games\冰雪节\。目录重名时自动追加 (2)、(3) 等序号。修改显示名称不会移动文件夹。每个项目包含 project.json 和 game 子目录，备份时保留整个目录。PORT 控制服务端口，PLAYLOOM_DATA 可指定其他项目根目录。
-- 每轮通过 stdio 启动 codex app-server，首次 thread/start，后续 thread/resume。使用 CLI 默认模型，workspace-write 和 never 审批策略。只用于可信的本机项目，避免导入不可信代码或对外转发端口。修改直接写入游戏文件，停止任务不会撤销已写入内容。
+- 每轮按 Playloom 对话 ID 创建 `CodexThread`，通过 stdio 启动独立的 Codex App Server 进程。首次执行通过 `thread/start` 取得 Codex 线程 ID，续聊从本地 `info.json` 读取该 ID，再调用 `thread/resume`。使用 CLI 默认模型，workspace-write 和 never 审批策略。只用于可信的本机项目，避免导入不可信代码或对外转发端口。修改直接写入游戏文件，停止任务不会撤销已写入内容。
 - 游戏以 index.html 为入口。使用相对地址加载本地资源。每项目分配独立的临时预览端口，重启后端口可能变化。预览限制外部请求。editor.html 可提供项目专用工具，通过同源 PUT config.json 保存已有参数。导出包只包含游戏目录，普通静态托管不提供参数写回接口。
 
 ## VS Code 调试
 
-用 VS Code 打开工作区根目录，首次使用先执行 `pnpm install`。按 F5 会构建带源码映射的前端，随后启动 TypeScript 服务并打开 Edge。可在 packages/server/src/index.ts、workflow.ts、codex.ts 和 App.vue 中设置断点。修改代码后重新启动调试。
+用 VS Code 打开工作区根目录，首次使用先执行 `pnpm install`。按 F5 会构建带源码映射的前端，随后启动 TypeScript 服务并打开 Edge。服务端可在 `src/httpServer.ts`、`src/project/projectWorkflow.ts` 或 `src/codex/codexThread.ts` 中设置断点。修改代码后重新启动调试。
 
 调试地址为 http://127.0.0.1:4174/ ，构建产物位于 .debug/dist。F5 调试与正常启动使用同一项目目录，请避免两个实例同时操作同一项目。
 
@@ -45,7 +45,30 @@ pnpm dev
 
 - 一个功能保留一个当前维护线程，覆盖设计文档、素材和实现。独立活动各有自己的功能 ID。功能目录为 game/features/<ID>/，包含 design.md 和 assets/。在资源页选中功能后上传，或在对话中指定功能后上传，文件会放入该功能的 assets/。未指定的素材进入游戏根目录。
 - 主控使用只读线程。制作任务按 stage 分批，同一批最多 3 个独立功能。涉及同一功能、同一声明文件或写入范围不确定时串行执行。并行工作区只复制声明文件和功能目录，各任务均成功后复制回新增和修改的文件。文件删除由串行任务处理。多任务最后另开一次集成与验证。串行和集成直接修改工程，停止或失败不会回滚磁盘写入。
-- 制作线程恢复失败时自动用交接摘要重建一次。CLI 报告的上一轮上下文占用达到 80% 时，下一次维护换新线程。旧线程 ID 保留在任务记录中。计划、集成和线程轮换都会产生额外的 CLI 调用和用量。
-- project.json 保存聊天、当前功能线程、交接摘要和最近任务。项目目录下 .playloom/memory 保存项目设计、架构、美术、模块及决策，.playloom/tasks 保存每项任务的执行结果。这两部分不参与导出。重启会标记被打断的任务，不自动重跑。
+- 制作线程恢复失败时自动用交接摘要重建一次。CLI 报告的上一轮上下文占用达到 80% 时，下一次维护换新线程。旧线程 ID 保留在 Codex 存档中。计划、集成和线程轮换都会产生额外的 CLI 调用和用量。
+- project.json 保存项目聊天、交接摘要、最近任务和关联的 saverIds。功能和任务通过 saverId 引用 Codex 存档。项目目录下 .playloom/memory 保存项目设计、架构、美术、模块及决策，.playloom/tasks 保存每项任务的执行结果。这两部分不参与导出。重启会标记被打断的任务，不自动重跑。
+
+每个项目有独立的 CodexManager，负责该项目的所有对话。每段对话保存在 `games/<项目>/.playloom/savers/<saverId>/`，不同项目可以使用相同的 saverId。
+
+- `message.jsonl` 追加记录提示词、附件路径、流式回复和最终回复。
+- `info.json` 保存对话 ID、标题、类型、时间、当前 Codex `threadId`、上下文占用及各次执行结果。
+
+同一个项目中，`codex.get(saverId)` 返回同一个 `CodexThread`，它持有一个 `ConversationSaver`。多次调用 `thread.send(...)` 会沿用该对话，每次执行由临时的 `CodexTurn` 处理。`thread.stop()` 只停止当前执行。服务重启后，首次发送时从存档恢复对话。
+
+执行中可用 `await thread.steer('补充要求')` 追加文本指令。启动阶段的指令会等待当前轮次就绪，Codex 确认后作为用户消息写入同一次执行。没有运行中的任务、正在停止或指令被拒绝时，调用会返回错误。
+
+```ts
+const thread = codex.get(saverId)
+const done = thread.send('调整关卡难度')
+await thread.steer('保留第一关的难度')
+await done
+```
+
+每个功能沿用自己的 saverId，续聊、换线程和失败重试都会添加执行记录。每次需求分派和集成各有独立存档。服务在执行中退出时，已收到的文本仍可读取，本轮显示为「中断」。首次加载旧项目时自动复制旧目录和单文件存档，更新项目与任务记录中的关联，保留原存档。项目聊天继续从 `project.json` 读取。
+
+- `GET /api/<项目ID>/conversations` 列出项目的 Codex 存档。
+- `GET /api/<项目ID>/conversations/<saverId>` 读取某段对话及各次执行。也可通过 `/api/<项目ID>/history` 中任务的 `saverId` 找到对应档案。
+
+备份或移动整个项目目录（含隐藏目录 `.playloom/`）即可保留对话存档。存档不进入游戏预览和导出的 ZIP。
 
 

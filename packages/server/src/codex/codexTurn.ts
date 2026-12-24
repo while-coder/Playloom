@@ -1,0 +1,252 @@
+import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process'
+import {join, resolve} from 'node:path'
+import {createInterface} from 'node:readline'
+import type {CodexMessage, Session, SkillInfo} from '../contracts.ts'
+import type {CodexEvent} from './conversationSaver.ts'
+
+export interface CodexOptions {
+  skills?: SkillInfo[]
+  readonly?: boolean
+  instructions?: string
+  schema?: unknown
+}
+
+export interface TurnInput {
+  cwd: string
+  prompt: string
+  images: {path: string, name: string}[]
+  options: CodexOptions
+  onChange?: (session: Session) => void
+  onCommentary?: (id: string, text: string, completed: boolean) => void
+}
+
+const itemStatus: Record<string, string> = {
+  commandExecution: '执行命令',
+  fileChange: '修改文件',
+  agentMessage: '正在回复',
+  reasoning: '正在思考',
+}
+
+export class CodexTurn {
+  readonly done: Promise<Session>
+  private readonly input: TurnInput
+  private readonly record: (event: CodexEvent) => void
+  private readonly child: ChildProcessWithoutNullStreams
+  private readonly session: Session
+  private readonly skills: SkillInfo[]
+  private readonly output = new Map<string, Session['messages'][number]>()
+  private readonly phases = new Map<string, CodexMessage['phase']>()
+  private turn = ''
+  private nextRequestId = 6
+  private readonly steers = new Map<number, {
+    text: string
+    resolve: () => void
+    reject: (error: Error) => void
+  }>()
+  stopping = false
+  private interruptTimer?: NodeJS.Timeout
+  private exitTimer?: NodeJS.Timeout
+
+  constructor(input: TurnInput, thread: string | undefined, record: (event: CodexEvent) => void) {
+    this.input = input
+    this.record = record
+    this.session = {thread, busy: true, messages: [], steps: [], status: '连接中', revision: 0}
+    this.skills = input.options.skills ?? []
+    this.child = spawn('codex', ['app-server', '--listen', 'stdio://'], {cwd: input.cwd, windowsHide: true})
+    const child = this.child
+    let stderr = ''
+
+    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-500) })
+    child.on('error', error => this.finish(error.message))
+    child.stdin.on('error', error => this.finish(error.message))
+    this.done = new Promise(resolve => {
+      child.on('close', code => {
+        this.finish(this.stopping ? '已停止' : stderr || 'Codex 意外退出 ' + code)
+        clearTimeout(this.exitTimer)
+        resolve(this.session)
+      })
+    })
+    const lines = createInterface({input: child.stdout})
+    lines.on('error', error => this.finish(error.message))
+    lines.on('line', line => this.read(line))
+    this.request(1, 'initialize', {clientInfo: {name: 'playloom', version: '1.0.0'}, capabilities: {experimentalApi: true}})
+  }
+
+  async steer(text: string): Promise<void> {
+    if (!this.session.busy || this.stopping) throw Error('当前任务已结束或正在停止')
+    return new Promise<void>((resolve, reject) => {
+      const id = this.nextRequestId++
+      this.steers.set(id, {text, resolve, reject})
+      if (this.turn) this.sendSteer(id, text)
+    })
+  }
+
+  private sendSteer(id: number, text: string) {
+    this.request(id, 'turn/steer', {
+      threadId: this.session.thread, expectedTurnId: this.turn, input: [{type: 'text', text}],
+    })
+  }
+
+  private started(turnId: string) {
+    // Both the start response and turn/started can announce the same turn.
+    if (this.turn || this.stopping) return
+    this.turn = turnId
+    for (const [id, pending] of this.steers) this.sendSteer(id, pending.text)
+  }
+
+  stop() {
+    if (this.stopping) return
+    this.stopping = true
+    if (!this.session.busy) return
+    if (!this.turn) {
+      this.finish('已停止')
+      return
+    }
+    this.request(4, 'turn/interrupt', {threadId: this.session.thread, turnId: this.turn})
+    this.interruptTimer = setTimeout(() => this.finish('已停止'), 4000).unref()
+  }
+
+  private finish(status: string) {
+    if (!this.session.busy) return
+    clearTimeout(this.interruptTimer)
+    this.session.busy = false
+    for (const pending of this.steers.values()) pending.reject(Error('任务已结束，追加指令未获确认'))
+    this.steers.clear()
+    this.session.status = status
+    this.session.revision++
+    const child = this.child
+    child.stdin.end()
+    if (child.exitCode === null && child.signalCode === null && child.pid) {
+      child.kill()
+      this.exitTimer = setTimeout(() => child.kill('SIGKILL'), 2000).unref()
+    }
+  }
+
+  private send(message: unknown) {
+    this.child.stdin.write(JSON.stringify(message) + '\n')
+  }
+
+  private request(id: number, method: string, params: unknown) {
+    this.send({id, method, params})
+  }
+
+  private read(line: string) {
+    if (!this.session.busy) return
+    let message
+    try { message = JSON.parse(line) } catch { return }
+    try {
+      this.handle(message)
+    } catch (error) {
+      this.finish((error as Error).message)
+    }
+  }
+
+  private openThread() {
+    const {cwd, options} = this.input
+    const {thread} = this.session
+    this.request(2, thread ? 'thread/resume' : 'thread/start', {
+      cwd, threadId: thread, sandbox: options.readonly ? 'read-only' : 'workspace-write', approvalPolicy: 'never',
+      developerInstructions: options.instructions, excludeTurns: thread ? true : undefined,
+    })
+  }
+
+  private handle(message: any) {
+    const {id, method, result, params} = message
+    const session = this.session
+    if (method && id != null) {
+      this.send({id, error: {code: -32601, message: 'Unsupported request'}})
+      return
+    }
+    const pending = this.steers.get(id)
+    if (pending) {
+      if (message.error) pending.reject(Error(message.error.message))
+      else if (!this.turn || result?.turnId !== this.turn) pending.reject(Error('追加指令的执行 ID 不匹配'))
+      else {
+        this.record({type: 'steer', text: pending.text})
+        session.messages.push({user: true, text: pending.text})
+        pending.resolve()
+      }
+      this.steers.delete(id)
+      return
+    }
+    if (message.error) {
+      if (id === 2 && session.thread) session.resumedFailed = true
+      this.finish(message.error.message)
+      return
+    }
+    if (params?.threadId && params.threadId !== session.thread) return
+    if (this.turn && params?.turnId && params.turnId !== this.turn) return
+
+    if (id === 1) {
+      this.send({method: 'initialized', params: {}})
+      if (this.skills.length) {
+        this.request(5, 'skills/extraRoots/set', {extraRoots: this.skills.map(skill => skill.path)})
+        return
+      }
+    }
+    if (id === 1 || id === 5) {
+      this.openThread()
+    } else if (id === 2) {
+      const {cwd, prompt, images, options} = this.input
+      const thread = result.thread.id
+      session.thread = thread
+      this.record({type: 'thread', thread})
+      session.status = '正在构思'
+      this.request(3, 'turn/start', {
+        threadId: thread, cwd, outputSchema: options.schema,
+        input: [{type: 'text', text: prompt}, ...images.map(({path}) => ({type: 'localImage', path}))],
+      })
+    } else if (id === 3) {
+      this.started(result.turn.id)
+    } else if (method === 'turn/started') {
+      this.started(params.turn.id)
+    } else if (method === 'thread/tokenUsage/updated' && params.tokenUsage.modelContextWindow) {
+      session.context = params.tokenUsage.last.totalTokens / params.tokenUsage.modelContextWindow
+    } else if (method === 'item/started') {
+      const item = params.item
+      if (item.type === 'agentMessage' && item.phase) this.phases.set(item.id, item.phase)
+      session.status = itemStatus[item.type] || '制作中'
+    } else if (method === 'item/agentMessage/delta') {
+      this.message({type: 'delta', id: params.itemId, text: params.delta})
+    } else if (method === 'turn/plan/updated') {
+      session.steps = params.plan.map((step: {status: string, step: string}) =>
+        (step.status === 'completed' ? '✓ ' : '○ ') + step.step)
+    } else if (method === 'item/completed') {
+      const item = params.item
+      if (item.type === 'agentMessage') this.message({type: 'message', id: item.id, text: item.text, phase: item.phase})
+      else if (item.type === 'commandExecution' && item.exitCode === 0) this.recordSkillReads(item)
+      else if (item.type === 'fileChange') session.revision++
+      else return
+    } else if (method === 'turn/completed') {
+      const {error, status} = params.turn
+      this.finish(error?.message || (status === 'completed' ? '已完成' : status === 'interrupted' ? '已停止' : '生成失败'))
+      return
+    } else return
+    this.input.onChange?.(session)
+  }
+
+  private message(event: Extract<CodexEvent, {type: 'delta' | 'message'}>) {
+    const phase = event.phase ?? this.phases.get(event.id)
+    let message = this.output.get(event.id)
+    if (!message) {
+      message = {text: ''}
+      this.output.set(event.id, message)
+      this.session.messages.push(message)
+    }
+    const completed = event.type === 'message'
+    message.text = completed ? event.text : message.text + event.text
+    this.record({...event, phase})
+    if (phase === 'commentary' || (completed && !phase && !/^(?:[\[{]|```)/.test(message.text.trimStart()))) {
+      this.input.onCommentary?.(event.id, message.text, completed)
+    }
+  }
+
+  private recordSkillReads(item: {cwd?: string, commandActions?: {type: string, path?: string}[]}) {
+    for (const action of item.commandActions ?? []) {
+      if (action.type !== 'read' || !action.path) continue
+      const path = resolve(item.cwd || this.input.cwd, action.path).toLowerCase()
+      const skill = this.skills.find(skill => join(skill.path, 'SKILL.md').toLowerCase() === path)
+      if (skill && !this.session.reads?.includes(skill.name)) this.session.reads = [...this.session.reads ?? [], skill.name]
+    }
+  }
+}
