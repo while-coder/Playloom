@@ -1,0 +1,24 @@
+{
+  "name": "@playloom/server",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contracts": {
+      "types": "./src/contracts.ts"
+    }
+  },
+  "scripts": {
+    "dev": "node src/index.ts",
+    "start": "node build/index.js",
+    "check": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Playloom: 全栈调试 (Node + Edge)",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "program": "${workspaceFolder}/packages/server/src/index.ts",
+      "preLaunchTask": "Playloom: 构建调试前端",
+      "env": {
+        "PORT": "4174",
+        "PLAYLOOM_DIST": ".debug/dist"
+      },
+      "console": "internalConsole",
+      "outputCapture": "std",
+      "skipFiles": ["<node_internals>/**", "**/node_modules/**"],
+      "serverReadyAction": {
+        "pattern": "Playloom (http://127\\.0\\.0\\.1:[0-9]+)",
+        "action": "debugWithEdge",
+        "uriFormat": "%s/",
+        "webRoot": "${workspaceFolder}/.debug/dist",
+        "killOnServerStop": true
+      }
+    }
+  ]
+}
+

@@ -1,0 +1,13 @@
+{
+  "name": "playloom",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "check": "pnpm -r run check",
+    "build": "pnpm -r run build",
+    "start": "pnpm --filter @playloom/server start",
+    "dev": "pnpm --filter @playloom/client build && pnpm --filter @playloom/server dev",
+    "debug:client": "pnpm --filter @playloom/client exec vite build --sourcemap --outDir ../../.debug/dist --emptyOutDir"
+  }
+}

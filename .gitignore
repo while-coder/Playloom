@@ -1,0 +1,10 @@
+node_modules/
+.pnpm-store/
+dist/
+.debug/
+data/
+/games/
+/test/
+*.log
+packages/server/build/
+/.playloom/

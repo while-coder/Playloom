@@ -1,1 +1,51 @@
-# Playloom
+# Playloom 织梦工坊
+
+本机单用户 Web 游戏工作台。使用 Node.js 24 或以上、pnpm 10.33.0、已登录的 Codex CLI 和现代浏览器。
+
+```powershell
+pnpm install
+pnpm dev
+```
+
+打开 http://127.0.0.1:4173/ 。点击「新建游戏」直接进入空白对话，发送首条消息时根据内容创建项目目录并开始制作。用《游戏名》指定名称，或由首句自动提取。Enter 发送，Shift + Enter 换行。可上传图片作为对话参考。右侧可试玩、查看资源、修改文件，顶部可导出 ZIP。解压后通过静态 HTTP 服务运行游戏。
+
+- `packages/server` 是 TypeScript 后端，入口为 src/index.ts。编译产物位于 packages/server/build。
+- `packages/client` 是 Vue 前端，入口为 src/main.ts。静态产物位于根目录 dist。客户端只通过 workspace 依赖引用服务端的类型契约。
+- `pnpm dev` 构建前端并运行 TypeScript 服务。修改源码后重新运行。生产方式使用 `pnpm build` 后执行 `pnpm start`。
+- `pnpm check` 检查两端类型。单独构建可用 `pnpm --filter @playloom/client build` 或 `pnpm --filter @playloom/server build`。
+- 默认工作目录为应用目录下的 `./games/`，例如 E:\Playloom\games\冰雪节\。目录重名时自动追加 (2)、(3) 等序号。修改显示名称不会移动文件夹。每个项目包含 project.json 和 game 子目录，备份时保留整个目录。PORT 控制服务端口，PLAYLOOM_DATA 可指定其他项目根目录。
+- 每轮通过 stdio 启动 codex app-server，首次 thread/start，后续 thread/resume。使用 CLI 默认模型，workspace-write 和 never 审批策略。只用于可信的本机项目，避免导入不可信代码或对外转发端口。修改直接写入游戏文件，停止任务不会撤销已写入内容。
+- 游戏以 index.html 为入口。使用相对地址加载本地资源。每项目分配独立的临时预览端口，重启后端口可能变化。预览限制外部请求。editor.html 可提供项目专用工具，通过同源 PUT config.json 保存已有参数。导出包只包含游戏目录，普通静态托管不提供参数写回接口。
+
+## VS Code 调试
+
+用 VS Code 打开工作区根目录，首次使用先执行 `pnpm install`。按 F5 会构建带源码映射的前端，随后启动 TypeScript 服务并打开 Edge。可在 packages/server/src/index.ts、workflow.ts、codex.ts 和 App.vue 中设置断点。修改代码后重新启动调试。
+
+调试地址为 http://127.0.0.1:4174/ ，构建产物位于 .debug/dist。F5 调试与正常启动使用同一项目目录，请避免两个实例同时操作同一项目。
+
+## Skill 管理
+
+点击顶栏 Skills 管理全局默认和当前游戏的开关。设置在下次发送时生效，保存在工作区或项目的 .playloom/skills.json。每轮扫描三个目录，同名时项目优先，其次用户，最后内置。
+
+| 来源 | 位置 |
+| --- | --- |
+| 内置 | `skills/<名称>/SKILL.md` |
+| 用户 | `~/.playloom/skills/<名称>/SKILL.md` |
+| 项目 | `games/<项目>/.playloom/skills/<名称>/SKILL.md` |
+
+添加 Skill 时在文件开头用 YAML 前言写 name 和 description，正文写具体工作方法，其他参考资料放在同一目录。只安装可信来源。点击刷新按钮可重新扫描。
+
+主控、功能维护和集成在创建或恢复线程前通过 Codex App Server 的 skills/extraRoots/set 注册已启用目录。执行模型自行决定是否读取，不按关键词分配。开关只控制 Playloom 额外注册的目录，不更改 Codex 自带或独立安装的其他 Skill，也不会清除线程中已有的历史内容。
+
+「当前任务」和「制作记录」分别显示可用数量、CLI 成功读取 SKILL.md 的记录和模型报告使用的名称。部分读取命令不产生结构化读取事件。Skill 提供操作指导，图片生成、浏览器试玩等仍取决于本机实际可用工具。
+
+## 会话与功能
+
+聊天框默认选择「自动识别」。只读主控每次重新规划，根据功能列表、最近对话和项目记忆判断是咨询、延续功能还是新增功能。也可在输入框选择已有功能，或在「功能与记忆」里点「继续维护」。选择持续到手动切回自动识别或切换项目。
+
+- 一个功能保留一个当前维护线程，覆盖设计文档、素材和实现。独立活动各有自己的功能 ID。功能目录为 game/features/<ID>/，包含 design.md 和 assets/。在资源页选中功能后上传，或在对话中指定功能后上传，文件会放入该功能的 assets/。未指定的素材进入游戏根目录。
+- 主控使用只读线程。制作任务按 stage 分批，同一批最多 3 个独立功能。涉及同一功能、同一声明文件或写入范围不确定时串行执行。并行工作区只复制声明文件和功能目录，各任务均成功后复制回新增和修改的文件。文件删除由串行任务处理。多任务最后另开一次集成与验证。串行和集成直接修改工程，停止或失败不会回滚磁盘写入。
+- 制作线程恢复失败时自动用交接摘要重建一次。CLI 报告的上一轮上下文占用达到 80% 时，下一次维护换新线程。旧线程 ID 保留在任务记录中。计划、集成和线程轮换都会产生额外的 CLI 调用和用量。
+- project.json 保存聊天、当前功能线程、交接摘要和最近任务。项目目录下 .playloom/memory 保存项目设计、架构、美术、模块及决策，.playloom/tasks 保存每项任务的执行结果。这两部分不参与导出。重启会标记被打断的任务，不自动重跑。
+
+
