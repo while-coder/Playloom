@@ -42,8 +42,9 @@ export interface Concept {
  version?:string
 }
 export type ConceptAgent='research'|'design'|'illustration'
-export type ProjectAgent=ConceptAgent|'assets'|'planner'|'integration'
+export type ProjectAgent=ConceptAgent|'assets'|'planner'|'integration'|'review'|'polish'
 export interface Project {
+ productionPending?:boolean
  concept?:Concept
  agentSaverIds?:Partial<Record<ProjectAgent,string>>
  saverIds:string[]
@@ -64,6 +65,8 @@ export interface Feature {
  summary:string
 }
 export interface Task {
+ goal?:string
+ screenshots?:string[]
  available?:string[]
  reads?:string[]
  reported?:string[]

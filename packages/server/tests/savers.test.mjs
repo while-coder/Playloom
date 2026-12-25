@@ -7,6 +7,7 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
 import {ProjectManager} from '../src/project/projectManager.ts'
+import {PlayloomServer} from '../src/httpServer.ts'
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'playloom-'))
@@ -43,7 +44,7 @@ test('legacy projects with the same local IDs get independent savers', t => {
   assert.equal(reopened.conversations().length, 2)
 })
 
-test('workflows link savers across restarts and moves', {timeout: 30000}, async t => {
+test('workflows link savers across restarts and moves', {timeout: 60000}, async t => {
   const {root, games, projects} = setup(t)
   const codex = projects.get(projects.create('left').id).codex
   const right = projects.get(projects.create('right').id)
@@ -51,18 +52,19 @@ test('workflows link savers across restarts and moves', {timeout: 30000}, async 
   const fixture = join(root, 'codex.cjs')
   const spawn = childProcess.spawn
   const mock = t.mock.method(childProcess, 'spawn', (command, args, options) => {
-    assert.equal(command, 'codex')
+    if(command!=='codex')return spawn(command,args,options)
     return spawn(process.execPath, [fixture, ...args], options)
   })
   syncBuiltinESMExports()
   t.after(() => {mock.mock.restore(); syncBuiltinESMExports()})
   writeFileSync(fixture, `
 const send = msg => console.log(JSON.stringify(msg))
-let thread
+let thread, goal, resumed, continued=false
 require('node:readline').createInterface({input:process.stdin}).on('line', async line => {
   const {id,method,params} = JSON.parse(line)
   if (id===1 || id===5) send({id,result:{}})
   if (id===2) {
+    resumed=!!params.threadId
     if (params.threadId === 'expired') return send({id,error:{message:'expired'}})
     thread = params.threadId || require('node:crypto').randomUUID()
     send({id,result:{thread:{id:thread}}})
@@ -83,7 +85,27 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
       send({method:'turn/completed',params:{turn:{status:'completed'}}})
     }
   }
+  if (method==='thread/goal/set') {
+    goal=params
+    send({id,result:{goal}})
+    send({method:'turn/completed',params:{turn:{id:'work',status:'completed'}}})
+    return
+  }
+  if (method==='thread/goal/get') {
+    if(goal.objective==='blocked')return send({id,result:{goal:{status:'blocked'}}})
+    if(!continued){
+      continued=true
+      send({id,result:{goal:{status:'active'}}})
+      send({method:'turn/started',params:{turn:{id:'continue'}}})
+      send({method:'turn/completed',params:{turn:{id:'continue',status:'completed'}}})
+    }else send({id,result:{goal:{status:'complete'}}})
+    return
+  }
   if (id===3) {
+    if(params.input[0].text.includes('原生 Goal')||params.input[0].text==='blocked'){
+      send({id,result:{turn:{id:'work'}}})
+      return
+    }
     if (params.input[0].text === 'pause') return
     if (params.input[0].text === 'steer-test') {
       send({method:'turn/started',params:{threadId:thread,turn:{id:'active'}}})
@@ -113,12 +135,28 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
     if (plan && params.input[0].text.includes('multi-task')) {
       value.tasks.push({...value.tasks[0],feature:'shop',title:'shop'})
     }
+    if(schema?.actions){
+      if(!goal||!continued)throw Error('expected completed Goal')
+      require('node:fs').writeFileSync('index.html','<button onclick="document.body.textContent=123">start</button>')
+      value.actions=[{action:'click',x:0.02,y:0.02,ms:10}]
+    }
+    if(schema?.passed){
+      const images=params.input.filter(i=>i.type==='localImage')
+      const fs=require('node:fs')
+      const shots=images.slice(-2).map(i=>fs.readFileSync(i.path))
+      if(images.length!==3||shots[0].equals(shots[1]))throw Error('missing screenshot evidence')
+      value.passed=resumed && !process.env.PLAYLOOM_FAIL_REVIEW
+      value.observations='实机画面'
+      value.issues=value.passed?[]:[{category:'美术',evidence:'轮廓相同',fix:'调整造型'}]
+    }
     send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:params.input[0].text.includes('rotate')?85:20},modelContextWindow:100}}})
     send({method:'item/completed',params:{item:{type:'agentMessage',id:'message',text:JSON.stringify(value)}}})
     send({method:'turn/completed',params:{turn:{status:'completed'}}})
   }
 })
 `, {mode: 0o755})
+  const blocked=await codex.create().send({kind:'feature',title:'blocked',taskId:'blocked',cwd:root,prompt:'blocked',images:[],options:{goal:'blocked'}})
+  assert.match(blocked.status,/blocked/)
   const guided = codex.create()
   await assert.rejects(guided.steer('idle'), /没有正在执行/)
   const work = guided.send('steer-test')
@@ -223,6 +261,22 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(first.state.concept.phase,'approved')
   assert.throws(() => first.approve(reopenedProject.state.concept.version), /方案已更新/)
   assert.equal(first.state.tasks[0].title,'制作游戏资源')
+  assert.equal(first.state.productionPending,false)
+  assert.equal(first.conversations(agents.review).runs.length,2)
+  assert.equal(first.conversations(agents.polish).runs.length,1)
+  assert.equal(first.state.tasks.filter(t=>t.goal).length,5)
+  const check=first.state.tasks.at(-1)
+  assert.deepEqual(check.screenshots,['opening.png','gameplay.png'])
+  const server=new PlayloomServer(projects,root).start(0)
+  await new Promise(resolve=>server.once('listening',resolve))
+  try{
+    const url='http://127.0.0.1:'+server.address().port+'/api/'+id+'/reviews/'+check.id+'/'
+    for(const name of check.screenshots){
+      const response=await fetch(url+name)
+      assert.equal(response.headers.get('content-type'),'image/png')
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()),readFileSync(join(first.store.metadataFolder,'reviews',check.id,name)))
+    }
+  }finally{server.close()}
   const feature = first.state.features[0]
   assert.notEqual(feature.saverId, feature.id)
   assert.equal(first.state.tasks[2].saverId, feature.saverId)
@@ -237,7 +291,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(runs.length, 3)
   assert.equal(runs[0].thread, runs[1].thread)
   assert.notEqual(runs[1].thread, runs[2].thread)
-  assert.equal(moved.conversations().length,6)
+  assert.equal(moved.conversations().length,9)
   assert.equal(moved.state.agentSaverIds.planner,agents.planner)
   assert.equal(moved.conversations(agents.planner).runs.length,3)
   assert.equal(moved.conversations(agents.assets).runs.length,1)
@@ -246,8 +300,26 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   const reopened=new ProjectManager(games).get(id)
   await chat(reopened,'multi-task')
   assert.equal(reopened.state.agentSaverIds.integration,integration)
-  assert.equal(reopened.conversations(integration).runs.length,2)
-  assert.equal(new Set([...Object.values(reopened.state.agentSaverIds),...reopened.state.features.map(f=>f.saverId)]).size,8)
+  assert.equal(reopened.conversations(integration).runs.length,3)
+  assert.equal(new Set([...Object.values(reopened.state.agentSaverIds),...reopened.state.features.map(f=>f.saverId)]).size,10)
+  assert.equal(reopened.state.tasks.some(task=>task.goal),false)
+  const rejected=projects.get(projects.create('rejected').id)
+  rejected.chat('build',[])
+  await settle(rejected,'questions')
+  rejected.chat('2D',[])
+  await settle(rejected,'review')
+  process.env.PLAYLOOM_FAIL_REVIEW='1'
+  try{
+    rejected.approve(rejected.state.concept.version)
+    while(rejected.state.busy)await delay(10)
+    assert.equal(rejected.state.status,'任务失败')
+    assert.match(rejected.state.messages.at(-1).text,/审核仍未通过/)
+    assert.equal(rejected.conversations(rejected.state.agentSaverIds.polish).runs.length,2)
+    assert.equal(rejected.conversations(rejected.state.agentSaverIds.review).runs.length,3)
+    assert.equal(new ProjectManager(games).get(rejected.state.id).state.productionPending,true)
+  }finally{
+    delete process.env.PLAYLOOM_FAIL_REVIEW
+  }
   right.chat('stop-tools', [])
   while(right.state.busy && !right.progress().messages.some(m=>m.tools)) await delay(5)
   right.stop()

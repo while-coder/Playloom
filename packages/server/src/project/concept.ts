@@ -47,7 +47,7 @@ export async function prepareConcept(project:Project, base:string, run:Run) {
       readonly:true, schema:proposalSchema,
       instructions:`你是游戏策划。根据调研、用户回答和参考素材制作中文方案，未指定的细节自行决定。只输出方案，禁止开发或修改文件。
 engine 选定一个适合静态 Web 的引擎，如 2D Phaser、3D Three.js，reason 解释结合玩法和设备的取舍。
-introduction 写完整游戏介绍，包含世界观、核心循环、目标、操作、胜负、成长与首个可玩版本范围。
+introduction 写完整游戏介绍，包含世界观、核心循环、目标、操作、胜负和适合品类的成长。明确本次交付的内容量、玩法变化、再次游玩的理由和可实际检查的验收场景。除非明确要求原型，按成品规划，避免只描述教学演示。小体量也要有完整体验，不堆砌无关系统。
 visual 详细描述一张实际游玩视角效果图的构图、角色、环境、光色与 HUD。assets 按需列出原创图片、3D 模型、Spine 骨骼动画、音效的用途与交付格式，不需要的类型省略。
 如有修改意见，优先遵循最新反馈；重生成时给出明显不同的构图。不得声称已经实现。`,
     }, result => {

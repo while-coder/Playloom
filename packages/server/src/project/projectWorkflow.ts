@@ -1,10 +1,11 @@
 import {randomUUID} from 'node:crypto'
-import {existsSync,mkdirSync,writeFileSync,copyFileSync,realpathSync,readdirSync,rmSync} from 'node:fs'
+import {existsSync,mkdirSync,readFileSync,writeFileSync,copyFileSync,realpathSync,readdirSync,rmSync} from 'node:fs'
 import {join,dirname,resolve,sep} from 'node:path'
 import type {CodexOptions,CodexThread} from '../codex/codexThread.ts'
 import type {CodexManager} from '../codex/codexManager.ts'
 import type {ChatMessage,ToolActivity,CodexRun,Session,Task,Project,Feature,ConceptAgent,ProjectAgent} from '../contracts.ts'
 import {prepareConcept} from './concept.ts'
+import {playtest,type PlayAction} from './playtest.ts'
 import {catalog} from '../skills.ts'
 import {memoryKeys,type ProjectStore} from './projectStore.ts'
 
@@ -15,6 +16,19 @@ const planSchema=object({usedSkills,answer:str,tasks:{type:'array',items:object(
  feature:str,title:str,instruction:str,stage:{type:'integer'},files:{type:'array',items:str}
 })}})
 const resultSchema=object({usedSkills,reply:str,summary:str,design:str,architecture:str,art:str,modules:str,decisions:str})
+const coord={type:'number'}
+const deliverySchema=object({...resultSchema.properties,actions:{type:'array',items:object({
+ action:{type:'string',enum:['click','drag','key','wait']},key:str,x:coord,y:coord,toX:coord,toY:coord,ms:{type:'integer'}
+})}})
+const reviewSchema=object({usedSkills,passed:{type:'boolean'},observations:str,issues:{type:'array',items:object({category:str,evidence:str,fix:str})}})
+type Review={passed:boolean,observations:string,issues:{category:string,evidence:string,fix:string}[]}
+const replay='提供 actions 让平台从全新存档进入有代表性的实际玩法，不能停在菜单。视口 1280×800，最多 16 步。click、drag 使用相对整个视口的 0~1 坐标，key 使用浏览器按键名。ms 为按住键或动作后等待时间，每步最多 3000 毫秒。无关字段填 0 或空字符串。'
+const roleSkills:Record<CodexRun['kind'],string[]>={
+ chat:[],research:['design'],design:['design','production','level-design','progression'],illustration:['art'],
+ assets:['art','production'],planner:['director','production','design'],
+ feature:['development','loop','production','art','ui','feel'],
+ integration:['production','test','polish'],review:['quality-review','test'],polish:['polish','feel','ui','art','test']
+}
 type Result={reply:string,summary:string}&Record<typeof memoryKeys[number],string>
 type Assignment={feature:string,title:string,instruction:string,stage:number,files:string[]}
 type Plan={answer:string,tasks:Assignment[]}
@@ -76,6 +90,10 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
  const concept=p.concept
  if(request.approved&&concept?.phase==='review'){
    concept.phase='approved'
+   p.productionPending=true
+ }
+ const production=!!p.productionPending
+ if(production&&existsSync(join(base,'concept.png'))){
    attachments.push({path:join(base,'concept.png'),name:'concept.png'})
  }
  const brief=concept?.phase==='approved'?'已确认的游戏方案：'+JSON.stringify(concept.proposal)+
@@ -89,6 +107,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
  const features=p.features??=[]
  const tasks:Task[]=p.tasks=[]
  let cancelled=false
+ const controller=new AbortController()
  p.messages.push({user:true,text,images})
  p.busy=true;p.status='规划中';p.steps=[]
  function update(){
@@ -102,9 +121,10 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
  }
  function stop(){
    cancelled=true
+   controller.abort()
    for(const task of tasks)if(task.state==='执行中'&&task.saverId)codex.get(task.saverId).stop()
  }
- async function call(task:Task,thread:CodexThread,kind:CodexRun['kind'],cwd:string,prompt:string,options:CodexOptions){
+ async function call(task:Task,thread:CodexThread,kind:CodexRun['kind'],cwd:string,prompt:string,options:CodexOptions,extra:typeof attachments){
    const commentary=new Map<string,Project['messages'][number]>()
    const tools=new Map<string,ToolActivity>()
    let group:ChatMessage|undefined
@@ -127,9 +147,19 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      task.steps=session.steps
      if(changed&&session.busy)update()
    }
+   if(production && kind!=='review' && (kind!=='planner'||request.approved)){
+     task.goal=task.title+'。完成本次指令限定的全部交付和验收，遵循方案与文件范围，发现问题修复后复查。只读分派仅完成任务规划。'
+     options={...options,goal:task.goal}
+     prompt+='\n本次使用原生 Goal，完成后调用 update_goal 标记 complete，无法继续时标记 blocked。稍后单独按此结构汇报：'+JSON.stringify(options.schema)
+   }
+   if(production||kind==='design'){
+     const selected=roleSkills[kind].map(name=>'game-'+name)
+     const guides=skills.filter(s=>selected.includes(s.name)).map(s=>readFileSync(join(s.path,'SKILL.md'),'utf8'))
+     if(guides.length)prompt+='\n以下为已启用的制作指导，仅在本任务职责和权限范围内采用。\n'+guides.join('\n')
+   }
    const session=await thread.send({
      taskId:task.id,kind,title:task.title,
-     cwd,prompt,images:attachments,
+     cwd,prompt,images:[...attachments,...extra],
      options:{...options,skills,instructions:(options.instructions??developer)+skillGuidance},onChange:sync,
      onTool:activity=>{
        const existing=tools.get(activity.id)
@@ -162,7 +192,8 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    sync(session)
    return session
  }
- async function execute<T>(task:Task,agent:ProjectAgent|Feature,cwd:string,prompt:string,options:CodexOptions):Promise<T>{
+ async function execute<T>(task:Task,agent:ProjectAgent|Feature,cwd:string,prompt:string,options:CodexOptions,extra:typeof attachments=[]):Promise<T>{
+   if(cancelled)throw Error('已停止')
    const saverId=typeof agent==='string'
      ? ((p.agentSaverIds??={})[agent]??=randomUUID())
      : (agent.saverId??=randomUUID())
@@ -171,7 +202,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    const kind=typeof agent==='string'?agent:'feature'
    if(!p.saverIds.includes(saverId))p.saverIds.push(saverId)
    try{
-     const session=await call(task,thread,kind,cwd,prompt,options)
+     const session=await call(task,thread,kind,cwd,prompt,options,extra)
      if(cancelled||session.status!=='已完成')throw Error(session.status)
      const value=JSON.parse(session.messages.findLast(message=>!message.user)?.text||'') as T & {usedSkills?:string[]}
      if(options.search && !session.searched && value && typeof value==='object' && 'sources' in value){
@@ -213,7 +244,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      const result=await execute<{files:string[],note:string}>(task,'assets',base,brief+'\n'+demand,{
        instructions:`你是游戏资源制作人员。按已确认的资源计划和效果图，先检查用户已有素材，只在 assets/ 中制作实际需要的原创素材，不写游戏代码，不提交。
 按需制作 PNG 图片、GLB 模型、Spine 骨骼动画（需有授权的工具与运行时）、音效。生成音效只用 Sound 插件，不可用则省略并注明。不要生成音乐。
-优先复用合适的用户文件。核实路径、格式与内容，files 列出实际交付或复用的项目相对路径。note 说明用途、接入方法、授权、缺失与替代方案。若资源适合由引擎运行时绘制，可明确交由后续开发。用中文。`,
+优先复用合适的用户文件。核实路径、格式与内容，files 列出实际交付或复用的项目相对路径。note 说明用途、接入方法、授权、缺失与替代方案。按确认效果图优先制作主角、关键对象和场景的正式资源。确需程序绘制的部分要明确轮廓、材质、动态表现和接入方式。用中文。`,
        schema:object({usedSkills,files:{type:'array',items:str},note:str})
      })
      task.files=result.files.filter(file=>file && !file.startsWith('/') && !file.includes('..') && existsSync(join(base,file)))
@@ -241,7 +272,8 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    }
    const groups=batches(plan.tasks,features)
    const integration:Assignment={feature:'',title:'集成与验证',instruction:'整合上述任务，核对原需求、接口与实际游戏，处理遗漏，验证并汇总。',stage:groups.at(-1)![0].stage+1,files:[]}
-   if(plan.tasks.length>1)groups.push([integration])
+   if(production||plan.tasks.length>1)groups.push([integration])
+   let actions:PlayAction[]=[]
    const rows=new Map<Assignment,Task>()
    for(const a of groups.flat())rows.set(a,add(a.title,a.stage,a.files,a.feature))
    let result=''
@@ -272,8 +304,10 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
            folder?'本功能专属目录 '+folder+'，维护其中的 design.md（规则、配置、资源和代码入口），专属素材存放在其 assets/。已有引用保持有效。':'',
            ...(parallel?['工作区仅含你的文件。原工程只读路径 '+base+'。仅修改本功能专属目录和当前目录这些文件：'+a.files.join('、')+'。由平台负责合入，不维护其他文档。']:[]),
            contract].join('\n')
-         const value=await execute<Result>(task,feature??'integration',cwd,prompt,{schema:resultSchema,
+         const delivery=production && a===integration
+         const value=await execute<Result & {actions:PlayAction[]}>(task,feature??'integration',cwd,prompt+(delivery?'\n'+replay:''),{schema:delivery?deliverySchema:resultSchema,
            instructions:parallel?'你是 Playloom 游戏功能开发者。只在本次工作目录写入分配的文件，原工程只读。使用相对资源路径，静态 Web 游戏，无外部依赖。禁止提交。':undefined})
+         if(delivery)actions=value.actions
          return {task,cwd,feature,value}
        }))
        const failed=outcomes.find(o=>o.status==='rejected')
@@ -303,7 +337,51 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        for(const path of staged)rmSync(path,{recursive:true,force:true})
      }
    }
-   return result
+   if(!production)return result
+   const maxPolish=2
+   for(let round=0;;round++){
+     if(cancelled)throw Error('已停止')
+     p.status='实机截图与品质审核 · 第'+(round+1)+'轮'
+     const check=add(p.status,integration.stage+1+round*2)
+     check.state='执行中';check.status='浏览器回放'
+     update()
+     let evidence:Awaited<ReturnType<typeof playtest>>
+     try{
+       evidence=await playtest(base,join(store.metadataFolder,'reviews',check.id),actions,controller.signal)
+       check.screenshots=evidence.images.map(image=>image.name)
+     }catch(e){
+       check.state=cancelled?'已停止':'失败'
+       check.status='未完成浏览器回放：'+String(e).split('\n')[0]
+       throw Error(check.status)
+     }
+     const review=await execute<Review>(check,'review',base,[
+       brief,demand,evidence.images.length?'以本轮最新截图独立判断，不采信开发者自评。最后两张依次为开场、操作后画面。对照 concept.png 和 game-intro.md。':'本轮入口加载失败，无实机图，必须报告阻塞原因。',
+       '回放输入：'+JSON.stringify(actions),'运行异常：'+JSON.stringify(evidence.errors),
+       '检查是否进入实际玩法、方案内容量与变化、角色和场景辨识度、HUD、反馈和完整流程。检查代码与配置区分观测和推断。未进入玩法、关键缺失或明显占位必须返回具体 issues，给出可复测的修复要求。'
+     ].join('\n'),{readonly:true,instructions:'你是独立游戏品质审核员，只读，不修改项目。用中文返回本轮截图观察和阻塞交付的问题，仅在没有阻塞项时 passed=true。',schema:reviewSchema},evidence.images)
+     const findings=[review.observations,...review.issues.map(i=>i.category+' · '+i.evidence+' → '+i.fix),...evidence.errors].join('\n')
+     if(review.passed&&!review.issues.length&&!evidence.errors.length){
+       complete(check,findings)
+       p.productionPending=false
+       return result+'\n\n实机审核通过：'+review.observations
+     }
+     if(round===maxPolish){
+       check.state='失败';check.status='审核未通过';check.reply=findings
+       throw Error('已完成两轮打磨，品质审核仍未通过。\n'+findings)
+     }
+     complete(check,'需打磨：'+findings)
+     p.status='按审核意见打磨 · 第'+(round+1)+'轮'
+     const polish=add(p.status,check.stage+1)
+     const fixed=await execute<Result & {actions:PlayAction[]}>(polish,'polish',base,[
+       context(),brief,demand,'按本轮审核逐项修复并复测，保留已通过的内容。',evidence.images.length?'最后两张为开场及操作后截图。':'本轮入口加载失败，无实机图。',
+       findings,'上次操作：'+JSON.stringify(actions),replay,contract,'reply 汇总整款游戏的交付情况、操作和仍未验证的内容。'
+     ].join('\n'),{schema:deliverySchema},evidence.images)
+     store.saveMemory(fixed)
+     actions=fixed.actions
+     result=fixed.reply
+     p.revision++
+     complete(polish,result)
+   }
  }
  const done=processRequest().then(reply=>{
    p.messages.push({text:reply});p.status=concept?.phase==='questions'?'等待回答':concept?.phase==='review'?'等待确认':'已完成'

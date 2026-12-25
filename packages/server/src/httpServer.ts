@@ -123,6 +123,9 @@ export class PlayloomServer {
           return
         } else if (action === 'save') project.saveFile(data.path, data.text)
       }
+    } else if (action === 'reviews' && extra.length === 1 && /^\d+-[a-f0-9-]+$/.test(saverId) && /^(opening|gameplay)\.png$/.test(extra[0])) {
+      serve(res, project.store.metadataFolder, 'reviews/' + saverId + '/' + extra[0])
+      return
     } else if (action === 'progress') {
       res.end(JSON.stringify(project.progress()))
       return

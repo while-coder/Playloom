@@ -6,6 +6,7 @@ import type {ToolActivity, CodexMessage, Session, SkillInfo} from '../contracts.
 import type {CodexEvent} from './conversationSaver.ts'
 
 export interface CodexOptions {
+  goal?: string
   skills?: SkillInfo[]
   readonly?: boolean
   search?: boolean
@@ -40,7 +41,9 @@ export class CodexTurn {
   private readonly output = new Map<string, Session['messages'][number]>()
   private readonly phases = new Map<string, CodexMessage['phase']>()
   private turn = ''
-  private nextRequestId = 6
+  private nextRequestId = 8
+  private goalPhase: 'start' | 'working' | 'report' = 'start'
+  private continuationTimer?: NodeJS.Timeout
   private readonly steers = new Map<number, {
     text: string
     resolve: () => void
@@ -94,7 +97,15 @@ export class CodexTurn {
   private started(turnId: string) {
     // Both the start response and turn/started can announce the same turn.
     if (this.turn || this.stopping) return
+    clearTimeout(this.continuationTimer)
     this.turn = turnId
+    if (this.input.options.goal && this.goalPhase === 'start') {
+      this.goalPhase = 'working'
+      this.request(6, 'thread/goal/set', {
+        threadId: this.session.thread, objective: this.input.options.goal, status: 'active',
+        origin: 'automatic', tokenBudget: 100000,
+      })
+    }
     for (const [id, pending] of this.steers) this.sendSteer(id, pending.text)
   }
 
@@ -113,6 +124,7 @@ export class CodexTurn {
   private finish(status: string) {
     if (!this.session.busy) return
     clearTimeout(this.interruptTimer)
+    clearTimeout(this.continuationTimer)
     this.session.busy = false
     for (const pending of this.steers.values()) pending.reject(Error('任务已结束，追加指令未获确认'))
     this.steers.clear()
@@ -197,9 +209,25 @@ export class CodexTurn {
       this.record({type: 'thread', thread})
       session.status = '正在构思'
       this.request(3, 'turn/start', {
-        threadId: thread, cwd, outputSchema: options.schema,
+        threadId: thread, cwd, outputSchema: options.goal ? undefined : options.schema,
         input: [{type: 'text', text: prompt}, ...images.map(({path}) => ({type: 'localImage', path}))],
       })
+    } else if (id === 7) {
+      const status = result.goal?.status
+      if (status === 'active') {
+        // App Server schedules the next turn while a goal is active.
+        if (!this.turn) this.continuationTimer = setTimeout(() => this.finish('Goal 未自动续执行，请重试'), 30000)
+      } else if (status === 'complete') {
+        this.goalPhase = 'report'
+        const text = '仅汇报刚才目标的实际结果，按指定 schema 输出，不执行新工作。'
+        this.record({type: 'steer', text})
+        this.request(3, 'turn/start', {
+          threadId: session.thread, cwd: this.input.cwd, outputSchema: this.input.options.schema,
+          input: [{type: 'text', text}],
+        })
+      } else {
+        this.finish('Goal 未完成（' + (status ?? '目标不存在') + '）' + (session.messages.at(-1)?.text ?? '').slice(-500))
+      }
     } else if (id === 3) {
       this.started(result.turn.id)
     } else if (method === 'turn/started') {
@@ -228,6 +256,13 @@ export class CodexTurn {
       else return
     } else if (method === 'turn/completed') {
       const {error, status} = params.turn
+      if (this.goalPhase === 'working' && status === 'completed' && !error && !this.stopping) {
+        this.turn = ''
+        session.status = '检查 Goal 进度'
+        this.request(7, 'thread/goal/get', {threadId: session.thread})
+        this.input.onChange?.(session)
+        return
+      }
       this.finish(error?.message || (status === 'completed' ? '已完成' : status === 'interrupted' ? '已停止' : '生成失败'))
       return
     } else return

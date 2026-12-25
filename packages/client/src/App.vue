@@ -326,7 +326,12 @@ onMounted(async()=>{
  <template v-else>
   <section v-for="task in panel==='当前任务'?p.tasks:archive" :key="task.id">
    <small>{{new Date(Number(task.id.split('-')[0])).toLocaleString()}} · {{task.feature||'项目'}} · {{task.state}}</small>
-   <h3>{{task.title}}</h3><p>{{task.reply||task.status}}</p>
+   <h3>{{task.title}}</h3>
+   <small v-if="task.goal">Goal · {{task.goal}}</small>
+   <p>{{task.reply||task.status}}</p>
+   <div class="row" v-if="task.screenshots?.length">
+    <a v-for="name in task.screenshots" :key="name" :href="'/api/'+p.id+'/reviews/'+task.id+'/'+name" target="_blank" rel="noopener">{{name==='opening.png'?'开场截图':'操作后截图'}} ↗</a>
+   </div>
    <div v-if="task.available" class="usage">
     <small>可用 Skill {{task.available.length}} 个</small>
     <div v-if="task.reads?.length">CLI 读取记录 · {{task.reads.join('、')}}</div>
