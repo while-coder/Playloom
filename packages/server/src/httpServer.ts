@@ -3,11 +3,13 @@ import {readFileSync} from 'node:fs'
 import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http'
 import type {AddressInfo} from 'node:net'
 import {extname} from 'node:path'
+import log4js from 'log4js'
 import {localFile} from './files.ts'
 import type {ManagedProject, ProjectManager} from './project/projectManager.ts'
 import {catalog, configure} from './skills.ts'
 import {listModels} from './codex/models.ts'
 
+const logger = log4js.getLogger('httpServer')
 const host = '127.0.0.1'
 const types: Record<string, string> = {
   html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
@@ -58,7 +60,7 @@ export class PlayloomServer {
   start(port: number) {
     const server = listen(port, (req, res, path) => this.handle(req, res, path, origin()))
     const origin = () => 'http://' + host + ':' + (server.address() as AddressInfo).port
-    server.once('listening', () => console.log('Playloom ' + origin()))
+    server.once('listening', () => logger.info('Playloom ' + origin()))
     return server
   }
 

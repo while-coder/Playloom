@@ -1,32 +1,42 @@
 <script setup lang="ts">
 import {computed} from 'vue'
-import {ChevronRight,ListChecks,Terminal} from 'lucide-vue-next'
+import {Check,ChevronDown,CircleAlert,CircleMinus,Clock3,ListChecks,Terminal} from 'lucide-vue-next'
 import type {ChatMessage} from '@playloom/server/contracts'
 
 const props=defineProps<{message:ChatMessage}>()
 const tools=computed(()=>props.message.tools ?? [])
-const running=computed(()=>tools.value.findLast(tool=>tool.state==='执行中'))
-const latest=computed(()=>running.value ?? tools.value.at(-1))
+const running=computed(()=>tools.value.filter(tool=>tool.state==='执行中').length)
 const failures=computed(()=>tools.value.filter(tool=>tool.state==='失败').length)
 const completed=computed(()=>props.message.plan?.filter(step=>step.startsWith('✓')).length)
+const toolStates={
+ '执行中':{icon:Clock3,color:'running'},
+ '完成':{icon:Check,color:'done'},
+ '失败':{icon:CircleAlert,color:'failed'},
+ '已停止':{icon:CircleMinus,color:'stopped'},
+ '中断':{icon:CircleMinus,color:'stopped'},
+}
 </script>
 
 <template>
- <details v-if="message.tools" class="activity">
+ <details v-if="message.tools" class="activity tool-activity">
   <summary>
-   <Terminal/><span class="title">{{message.task}}
-    <span v-if="latest" class="preview">{{latest.label}} · {{latest.detail || latest.state}}</span>
-   </span>
-   <span v-if="running" class="pulse" aria-label="执行中"/>
-   <span v-if="failures" class="failed">{{failures}} 项失败</span>
-   <span>{{tools.length}} 次调用</span><ChevronRight class="arrow"/>
+   <span class="tool-icon"><Terminal :size="15" aria-hidden="true"/></span>
+   <span class="title" :title="message.task">{{message.task || '工具调用'}}</span>
+   <span class="tool-count">{{tools.length}} 次调用</span>
+   <span v-if="running" class="tool-badge running">{{running}} 项执行中</span>
+   <span v-if="failures" class="tool-badge failed">{{failures}} 项失败</span>
+   <ChevronDown :size="15" class="arrow" aria-hidden="true"/>
   </summary>
-  <div class="items">
-   <div v-for="tool in tools" :key="tool.id" class="item">
-    <div class="row">{{tool.label}}<i/><span :class="{failed:tool.state==='失败',live:tool.state==='执行中'}">{{tool.state}}</span></div>
-    <code v-if="tool.detail">{{tool.detail}}</code>
-   </div>
-  </div>
+  <ul class="items" role="list">
+   <li v-for="tool in tools" :key="tool.id" class="item" :class="toolStates[tool.state].color">
+    <component :is="toolStates[tool.state].icon" :size="14" class="state-icon" aria-hidden="true"/>
+    <span class="item-content">
+     <span class="tool-label">{{tool.label}}</span>
+     <code v-if="tool.detail">{{tool.detail.trim()}}</code>
+    </span>
+    <span class="state">{{tool.state}}</span>
+   </li>
+  </ul>
  </details>
  <div v-else-if="message.plan" class="activity plan">
   <div class="row"><ListChecks/>{{message.task}} · 执行计划<i/>{{completed}} / {{message.plan.length}}</div>
@@ -36,19 +46,31 @@ const completed=computed(()=>props.message.plan?.filter(step=>step.startsWith('�
 
 <style scoped>
 .activity{margin:0 0 18px;padding:0;border:1px solid var(--strong-line);border-radius:12px;background:var(--surface);color:var(--soft);font-size:12px;max-height:none;overflow-wrap:anywhere}
-summary{display:flex;align-items:center;gap:7px;padding:10px;white-space:nowrap}
+.tool-activity{overflow:hidden;border-color:var(--line)}
+summary{display:flex;align-items:center;gap:8px;padding:8px 10px;white-space:nowrap;list-style:none}
 summary::-webkit-details-marker{display:none}
-summary:hover,.row{color:var(--muted)}
-.title{flex:1;min-width:0;color:var(--text)}
-.title,.preview{overflow:hidden;text-overflow:ellipsis}
-.preview{display:block;color:var(--soft);font-size:11px}
-svg{color:var(--accent)}
-[open] .arrow{transform:rotate(90deg)}
-.items{max-height:300px;overflow:auto}
-.item{border-top:1px solid var(--strong-line);padding:8px 12px}
-code{white-space:pre-wrap}
+summary:hover{background:var(--panel)}
+summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:inherit}
+.tool-icon{display:grid;place-items:center;flex:none;width:27px;height:27px;border-radius:7px;background:var(--control);color:var(--accent)}
+.title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text);font-size:13px;font-weight:600}
+.tool-count,.tool-badge,.state{font-size:11px;white-space:nowrap}
+.tool-badge{padding:2px 6px;border-radius:6px;color:var(--state-color);background:color-mix(in srgb,var(--state-color) 10%,transparent)}
+.arrow{color:var(--soft)}
+[open] .arrow{transform:rotate(180deg)}
+.items{margin:0;padding:0;list-style:none;max-height:300px;overflow:auto;scrollbar-width:thin}
+.item{display:grid;grid-template-columns:15px minmax(0,1fr) auto;align-items:start;gap:8px;padding:7px 10px;border-top:1px solid var(--line)}
+.item.failed{background:color-mix(in srgb,var(--danger) 5%,var(--surface))}
+.item-content{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:8px}
+.tool-label{color:var(--text);font-weight:500}
+code{min-width:0;font-size:11px;white-space:pre-wrap}
+.state-icon,.state{color:var(--state-color)}
+.state-icon{margin-top:3px}
+.running{--state-color:var(--accent)}
+.done{--state-color:var(--success)}
+.failed{--state-color:var(--danger)}
+.stopped{--state-color:var(--soft)}
 .plan{padding:12px;line-height:1.9}
-.plan .row{margin-bottom:6px}
+.plan .row{margin-bottom:6px;color:var(--muted)}
+.plan svg{color:var(--accent)}
 .live{color:var(--success)}
-.failed{color:var(--danger)}
 </style>

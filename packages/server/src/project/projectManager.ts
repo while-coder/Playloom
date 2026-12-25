@@ -2,12 +2,15 @@ import {randomUUID} from 'node:crypto'
 import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {dirname, join, resolve} from 'node:path'
 import {zipSync} from 'fflate'
+import log4js from 'log4js'
 import {CodexManager} from '../codex/codexManager.ts'
 import type {Project} from '../contracts.ts'
 import {listFiles, localFile} from '../files.ts'
 import {migrateSavers} from '../migrateSavers.ts'
 import {ProjectStore} from './projectStore.ts'
 import {startWorkflow} from './projectWorkflow.ts'
+
+const logger = log4js.getLogger('projectManager')
 
 export class ManagedProject {
   readonly state: Project
@@ -68,7 +71,7 @@ export class ManagedProject {
     void job.done.catch(error => {
       this.state.busy = false
       this.state.status = '保存制作记录失败'
-      console.error(error)
+      logger.error('保存制作记录失败', error)
     }).finally(() => {
       if (this.job === job) this.job = undefined
     })
@@ -203,7 +206,7 @@ export class ProjectManager {
       rmSync(staging, {recursive: true, maxRetries: 2})
       return {filesRemoved: true}
     } catch (error) {
-      console.error(error)
+      logger.error('清理项目目录失败', error)
       return {filesRemoved: false}
     }
   }

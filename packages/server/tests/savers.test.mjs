@@ -59,6 +59,7 @@ test('workflows link savers across restarts and moves', {timeout: 60000}, async 
   t.after(() => {mock.mock.restore(); syncBuiltinESMExports()})
   writeFileSync(fixture, `
 const send = msg => console.log(JSON.stringify(msg))
+const assignment = {feature:'game',title:'work',instruction:'build',files:[],stage:1}
 let thread, goal, resumed, continued=false
 require('node:readline').createInterface({input:process.stdin}).on('line', async line => {
   const {id,method,params} = JSON.parse(line)
@@ -106,6 +107,10 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   if (id===3) {
     if(params.input[0].text.includes('原生 Goal')||params.input[0].text==='blocked'){
       send({id,result:{turn:{id:'work'}}})
+      if (params.input[0].text.includes('必须安排实际制作')) {
+        send({method:'item/completed',params:{item:{type:'agentMessage',id:'goal-plan',phase:'final_answer',
+          text:JSON.stringify({usedSkills:[],answer:'已安排制作',tasks:[assignment]})}}})
+      }
       return
     }
     if (params.input[0].text === 'pause') return
@@ -136,7 +141,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
       {title:'目标设备',options:['手机','电脑'],multiple:true},
     ]} :
       schema?.engine ? {engine:'Phaser',reason:'2D',introduction:'跳跃',assets:'精灵',visual:'剪纸'} :
-      schema?.note ? {files:[],note:'绘制'} : plan ? {tasks:[{feature:'game',title:'work',instruction:'build',files:[],stage:1}]} : {summary:'ok',reply:'done'}
+      schema?.note ? {files:[],note:'绘制'} : plan ? {tasks:goal?[]:[assignment],answer:goal?'已完成只读分派':''} : {summary:'ok',reply:'done'}
     if (schema?.questions && schema.reply) {
       value.reply = '已补充平板选项。'
       value.research = ''

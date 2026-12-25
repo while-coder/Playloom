@@ -207,7 +207,20 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    try{
      const session=await call(task,thread,kind,cwd,prompt,options,extra)
      if(cancelled||session.status!=='已完成')throw Error(session.status)
-     const value=JSON.parse(session.messages.findLast(message=>!message.user)?.text||'') as T & {usedSkills?:string[]}
+     const replies=session.messages.filter(message=>!message.user)
+     let value=JSON.parse(replies.at(-1)?.text||'') as T & {usedSkills?:string[],tasks?:Assignment[]}
+     if(kind==='planner'&&request.approved&&!value.tasks?.length){
+       // The Goal report can summarize a plan without repeating its assignments.
+       for(const reply of replies.slice(0,-1).reverse()){
+         try{
+           const plan=JSON.parse(reply.text) as typeof value
+           if(Array.isArray(plan?.tasks)&&plan.tasks.length){
+             value=plan
+             break
+           }
+         }catch{ /* Earlier replies may be prose. */ }
+       }
+     }
      if(options.search && !session.searched && value && typeof value==='object' && 'sources' in value){
        value.sources=[]
      }

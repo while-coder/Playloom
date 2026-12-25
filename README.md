@@ -28,6 +28,7 @@ pnpm dev
 - `packages/client` 是 Vue 前端，入口为 src/main.ts。静态产物位于根目录 dist。客户端只通过 workspace 依赖引用服务端的类型契约。
 - `pnpm dev` 构建前端并运行 TypeScript 服务。修改源码后重新运行。生产方式使用 `pnpm build` 后执行 `pnpm start`。
 - `pnpm check` 检查两端类型。单独构建可用 `pnpm --filter @playloom/client build` 或 `pnpm --filter @playloom/server build`。
+- 服务端日志输出到控制台和应用目录下的 `.playloom/logs/playloom.YYYY-MM-DD.log`，按天轮转，最多保留 7 份备份。可通过 `LOG_LEVEL` 调整日志级别，生产环境默认 `INFO`，其他环境默认 `ALL`。
 - 默认工作目录为应用目录下的 `./games/`，新项目目录为 `games/<UUID>/`，目录名与项目 ID 一致。修改显示名称不会移动文件夹。每个项目包含 project.json 和 game 子目录，备份时保留整个目录。PORT 控制服务端口，PLAYLOOM_DATA 可指定其他项目根目录。
 - 每轮按 Playloom 对话 ID 创建 `CodexThread`，通过 stdio 启动独立的 Codex App Server 进程。首次执行通过 `thread/start` 取得 Codex 线程 ID，续聊从本地 `info.json` 读取该 ID，再调用 `thread/resume`。使用 CLI 默认模型，workspace-write 和 never 审批策略。只用于可信的本机项目，避免导入不可信代码或对外转发端口。修改直接写入游戏文件，停止任务不会撤销已写入内容。
 - 游戏以 index.html 为入口。使用相对地址加载本地资源。每项目分配独立的临时预览端口，重启后端口可能变化。预览限制外部请求。editor.html 可提供项目专用工具，通过同源 PUT config.json 保存已有参数。导出包只包含游戏目录，普通静态托管不提供参数写回接口。
