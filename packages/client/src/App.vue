@@ -81,14 +81,18 @@ async function sync(action='',data?:unknown){
  p.value=result
  if(scroll)await scrollChat(id)
 }
+const defaultTitle='未命名游戏'
 async function open(id=''){
  if(sending.value||!leave())return
- current=id;location.hash=id||'new';drawer.value=false;p.value=undefined
- pending.value=[];uploadOwner.value='';suggestion.value=undefined
- pin.value=assetOwner.value=panel.value='';archive.value=[];notes.value={}
- reset();draft.value='';images.value=[];filter.value='全部';tab.value='游戏'
- if(id)await sync()
- else{await nextTick();composer.value?.focus()}
+ sending.value=true
+ try{
+   if(!id)id=(await api('',{name:defaultTitle})).id
+   current=id;location.hash=id;drawer.value=false;p.value=undefined
+   pending.value=[];uploadOwner.value='';suggestion.value=undefined
+   pin.value=assetOwner.value=panel.value='';archive.value=[];notes.value={}
+   reset();draft.value='';images.value=[];filter.value='全部';tab.value='游戏'
+   await sync()
+ }finally{sending.value=false}
 }
 async function projects(){list.value=await api();drawer.value=true}
 function nameDialog(){
@@ -118,6 +122,8 @@ async function send(){
      const project=await api('',{name:gameTitle(draft.value)})
      current=project.id
      location.hash=current
+   }else if(p.value?.name===defaultTitle&&!p.value.messages.length){
+     await sync('/name',{name:gameTitle(draft.value)})
    }
    while(pending.value.length){
      await uploadFile(pending.value[0])
@@ -170,7 +176,9 @@ function switchTab(name:string){
 }
 onMounted(async()=>{
  list.value=await api()
- await open(list.value.find(x=>x.id===location.hash.slice(1))?.id)
+ const id=list.value.find(x=>x.id===location.hash.slice(1))?.id
+ if(id)await open(id)
+ else composer.value?.focus()
  async function poll(){
    try{
      if(p.value?.busy&&!sending.value){

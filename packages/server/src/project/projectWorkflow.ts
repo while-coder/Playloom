@@ -3,7 +3,7 @@ import {existsSync,mkdirSync,writeFileSync,copyFileSync,realpathSync,readdirSync
 import {join,dirname,resolve,sep} from 'node:path'
 import type {CodexOptions,CodexThread} from '../codex/codexThread.ts'
 import type {CodexManager} from '../codex/codexManager.ts'
-import type {ChatMessage,ToolActivity,CodexRun,Session,Task,Project,Feature} from '../contracts.ts'
+import type {ChatMessage,ToolActivity,CodexRun,Session,Task,Project,Feature,ConceptAgent,ProjectAgent} from '../contracts.ts'
 import {prepareConcept} from './concept.ts'
 import {catalog} from '../skills.ts'
 import {memoryKeys,type ProjectStore} from './projectStore.ts'
@@ -162,10 +162,13 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    sync(session)
    return session
  }
- async function execute<T>(task:Task,kind:CodexRun['kind'],cwd:string,prompt:string,options:CodexOptions,feature?:Feature):Promise<T>{
-   const thread=feature?.saverId?codex.get(feature.saverId):codex.create()
-   const saverId=task.saverId=thread.saverId
-   if(feature)feature.saverId=saverId
+ async function execute<T>(task:Task,agent:ProjectAgent|Feature,cwd:string,prompt:string,options:CodexOptions):Promise<T>{
+   const saverId=typeof agent==='string'
+     ? ((p.agentSaverIds??={})[agent]??=randomUUID())
+     : (agent.saverId??=randomUUID())
+   task.saverId=saverId
+   const thread=codex.get(saverId)
+   const kind=typeof agent==='string'?agent:'feature'
    if(!p.saverIds.includes(saverId))p.saverIds.push(saverId)
    try{
      const session=await call(task,thread,kind,cwd,prompt,options)
@@ -190,10 +193,10 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
  const context=()=>JSON.stringify({项目:p.name,记忆:store.readMemory(),最近对话:p.messages.filter(m=>!m.task).slice(-7).map(m=>[m.user?'用户':'助手',m.text.slice(-1200)])})
  async function processRequest(){
    if(concept&&concept.phase!=='approved'){
-     return prepareConcept(p,base,async <T>(title:string,cwd:string,prompt:string,options:CodexOptions,finish:(result:T)=>string)=>{
+     return prepareConcept(p,base,async <T>(agent:ConceptAgent,title:string,cwd:string,prompt:string,options:CodexOptions,finish:(result:T)=>string)=>{
        p.status=title
        const task=add(title)
-       const result=await execute<T>(task,'planner',cwd,prompt,options)
+       const result=await execute<T>(task,agent,cwd,prompt,options)
        try{
          if(cancelled)throw Error('已停止')
          complete(task,finish(result))
@@ -207,7 +210,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    if(request.approved){
      p.status='制作游戏资源'
      const task=add(p.status)
-     const result=await execute<{files:string[],note:string}>(task,'feature',base,brief+'\n'+demand,{
+     const result=await execute<{files:string[],note:string}>(task,'assets',base,brief+'\n'+demand,{
        instructions:`你是游戏资源制作人员。按已确认的资源计划和效果图，先检查用户已有素材，只在 assets/ 中制作实际需要的原创素材，不写游戏代码，不提交。
 按需制作 PNG 图片、GLB 模型、Spine 骨骼动画（需有授权的工具与运行时）、音效。生成音效只用 Sound 插件，不可用则省略并注明。不要生成音乐。
 优先复用合适的用户文件。核实路径、格式与内容，files 列出实际交付或复用的项目相对路径。note 说明用途、接入方法、授权、缺失与替代方案。若资源适合由引擎运行时绘制，可明确交由后续开发。用中文。`,
@@ -269,8 +272,8 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
            folder?'本功能专属目录 '+folder+'，维护其中的 design.md（规则、配置、资源和代码入口），专属素材存放在其 assets/。已有引用保持有效。':'',
            ...(parallel?['工作区仅含你的文件。原工程只读路径 '+base+'。仅修改本功能专属目录和当前目录这些文件：'+a.files.join('、')+'。由平台负责合入，不维护其他文档。']:[]),
            contract].join('\n')
-         const value=await execute<Result>(task,feature?'feature':'integration',cwd,prompt,{schema:resultSchema,
-           instructions:parallel?'你是 Playloom 游戏功能开发者。只在本次工作目录写入分配的文件，原工程只读。使用相对资源路径，静态 Web 游戏，无外部依赖。禁止提交。':undefined},feature)
+         const value=await execute<Result>(task,feature??'integration',cwd,prompt,{schema:resultSchema,
+           instructions:parallel?'你是 Playloom 游戏功能开发者。只在本次工作目录写入分配的文件，原工程只读。使用相对资源路径，静态 Web 游戏，无外部依赖。禁止提交。':undefined})
          return {task,cwd,feature,value}
        }))
        const failed=outcomes.find(o=>o.status==='rejected')

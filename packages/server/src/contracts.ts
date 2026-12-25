@@ -41,8 +41,11 @@ export interface Concept {
  proposal?:{engine:string,reason:string,introduction:string,assets:string,visual:string}
  version?:string
 }
+export type ConceptAgent='research'|'design'|'illustration'
+export type ProjectAgent=ConceptAgent|'assets'|'planner'|'integration'
 export interface Project {
  concept?:Concept
+ agentSaverIds?:Partial<Record<ProjectAgent,string>>
  saverIds:string[]
  messages:Session['messages']
  steps:string[]
@@ -90,7 +93,7 @@ export interface CodexConversation {
 export interface CodexRun {
  id:string
  taskId:string
- kind:'chat'|'planner'|'feature'|'integration'
+ kind:'chat'|'feature'|ProjectAgent
  title:string
  thread?:string
  startedAt:number

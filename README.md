@@ -7,7 +7,7 @@ pnpm install
 pnpm dev
 ```
 
-打开 http://127.0.0.1:4173/ 。点击「新建游戏」直接进入空白对话，发送首条消息时根据内容创建项目目录并开始调研。用《游戏名》指定名称，或由首句自动提取。Enter 发送，Shift + Enter 换行。可上传图片作为对话参考。右侧可试玩、查看资源、修改文件，顶部可导出 ZIP。解压后通过静态 HTTP 服务运行游戏。
+打开 http://127.0.0.1:4173/ 。点击「新建游戏」后，服务端生成 UUID，创建目录并保存 project.json，再打开空白对话。发送首条消息时自动为未命名游戏取名并开始调研。首页直接发送时也会先保存项目。用《游戏名》指定名称，或由首句自动提取。Enter 发送，Shift + Enter 换行。可上传图片作为对话参考。右侧可试玩、查看资源、修改文件，顶部可导出 ZIP。解压后通过静态 HTTP 服务运行游戏。
 
 ## 新游戏流程
 
@@ -22,7 +22,7 @@ pnpm dev
 - `packages/client` 是 Vue 前端，入口为 src/main.ts。静态产物位于根目录 dist。客户端只通过 workspace 依赖引用服务端的类型契约。
 - `pnpm dev` 构建前端并运行 TypeScript 服务。修改源码后重新运行。生产方式使用 `pnpm build` 后执行 `pnpm start`。
 - `pnpm check` 检查两端类型。单独构建可用 `pnpm --filter @playloom/client build` 或 `pnpm --filter @playloom/server build`。
-- 默认工作目录为应用目录下的 `./games/`，例如 E:\Playloom\games\冰雪节\。目录重名时自动追加 (2)、(3) 等序号。修改显示名称不会移动文件夹。每个项目包含 project.json 和 game 子目录，备份时保留整个目录。PORT 控制服务端口，PLAYLOOM_DATA 可指定其他项目根目录。
+- 默认工作目录为应用目录下的 `./games/`，新项目目录为 `games/<UUID>/`，目录名与项目 ID 一致。修改显示名称不会移动文件夹。每个项目包含 project.json 和 game 子目录，备份时保留整个目录。PORT 控制服务端口，PLAYLOOM_DATA 可指定其他项目根目录。
 - 每轮按 Playloom 对话 ID 创建 `CodexThread`，通过 stdio 启动独立的 Codex App Server 进程。首次执行通过 `thread/start` 取得 Codex 线程 ID，续聊从本地 `info.json` 读取该 ID，再调用 `thread/resume`。使用 CLI 默认模型，workspace-write 和 never 审批策略。只用于可信的本机项目，避免导入不可信代码或对外转发端口。修改直接写入游戏文件，停止任务不会撤销已写入内容。
 - 游戏以 index.html 为入口。使用相对地址加载本地资源。每项目分配独立的临时预览端口，重启后端口可能变化。预览限制外部请求。editor.html 可提供项目专用工具，通过同源 PUT config.json 保存已有参数。导出包只包含游戏目录，普通静态托管不提供参数写回接口。
 
@@ -75,7 +75,7 @@ await thread.steer('保留第一关的难度')
 await done
 ```
 
-每个功能沿用自己的 saverId，续聊、换线程和失败重试都会添加执行记录。每次需求分派和集成各有独立存档。服务在执行中退出时，已收到的文本仍可读取，本轮显示为「中断」。首次加载旧项目时自动复制旧目录和单文件存档，更新项目与任务记录中的关联，保留原存档。项目聊天继续从 `project.json` 读取。
+每个项目通过 `project.json` 的 `agentSaverIds` 分别记录调研、策划、效果图、资源制作、主控分派和集成验证的存档 ID。各角色首次执行时创建存档，后续使用同一份存档。每个开发功能继续沿用自己的 saverId。续聊、换线程和失败重试都会添加执行记录。服务在执行中退出时，已收到的文本仍可读取，本轮显示为「中断」。首次加载旧项目时自动复制旧目录和单文件存档，更新项目与任务记录中的关联，保留原存档。项目聊天继续从 `project.json` 读取。
 
 - `GET /api/<项目ID>/conversations` 列出项目的 Codex 存档。
 - `GET /api/<项目ID>/conversations/<saverId>` 读取某段对话及各次执行。也可通过 `/api/<项目ID>/history` 中任务的 `saverId` 找到对应档案。

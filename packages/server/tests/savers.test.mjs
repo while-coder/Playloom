@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -41,15 +43,20 @@ test('legacy projects with the same local IDs get independent savers', t => {
   assert.equal(reopened.conversations().length, 2)
 })
 
-test('workflows link savers across restarts and moves', {skip: process.platform === 'win32', timeout: 10000}, async t => {
+test('workflows link savers across restarts and moves', {timeout: 30000}, async t => {
   const {root, games, projects} = setup(t)
   const codex = projects.get(projects.create('left').id).codex
   const right = projects.get(projects.create('right').id)
   assert.notEqual(codex, right.codex)
-  const path = process.env.PATH
-  t.after(() => {process.env.PATH = path})
-  process.env.PATH = root + ':' + path
-  writeFileSync(join(root, 'codex'), `#!/usr/bin/env node
+  const fixture = join(root, 'codex.cjs')
+  const spawn = childProcess.spawn
+  const mock = t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    assert.equal(command, 'codex')
+    return spawn(process.execPath, [fixture, ...args], options)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {mock.mock.restore(); syncBuiltinESMExports()})
+  writeFileSync(fixture, `
 const send = msg => console.log(JSON.stringify(msg))
 let thread
 require('node:readline').createInterface({input:process.stdin}).on('line', async line => {
@@ -103,6 +110,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
     const value = schema?.questions ? {research:'参考玩法',sources:['https://example.org','javascript:bad'],questions:[{title:'视角',options:['2D','3D']}]} :
       schema?.engine ? {engine:'Phaser',reason:'2D',introduction:'跳跃',assets:'精灵',visual:'剪纸'} :
       schema?.note ? {files:[],note:'绘制'} : plan ? {tasks:[{feature:'game',title:'work',instruction:'build',files:[],stage:1}]} : {summary:'ok',reply:'done'}
+    if (plan && params.input[0].text.includes('multi-task')) {
+      value.tasks.push({...value.tasks[0],feature:'shop',title:'shop'})
+    }
     send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:params.input[0].text.includes('rotate')?85:20},modelContextWindow:100}}})
     send({method:'item/completed',params:{item:{type:'agentMessage',id:'message',text:JSON.stringify(value)}}})
     send({method:'turn/completed',params:{turn:{status:'completed'}}})
@@ -202,7 +212,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.throws(() => first.approve(oldVersion), /方案已更新/)
   const reopenedProject = new ProjectManager(games).get(id)
   assert.equal(reopenedProject.state.concept.version,first.state.concept.version)
-  const planningRuns=first.conversations().length
+  const agents=first.state.agentSaverIds
+  assert.equal(first.conversations().length,3)
+  assert.equal(first.conversations(agents.research).runs.length,1)
+  assert.equal(first.conversations(agents.design).runs.length,3)
+  assert.equal(first.conversations(agents.illustration).runs.length,3)
   first.approve(reopenedProject.state.concept.version)
   while (first.state.busy) await delay(10)
   assert.equal(first.state.status,'已完成',JSON.stringify(first.state.messages))
@@ -223,7 +237,17 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(runs.length, 3)
   assert.equal(runs[0].thread, runs[1].thread)
   assert.notEqual(runs[1].thread, runs[2].thread)
-  assert.equal(moved.conversations().length, planningRuns + 5)
+  assert.equal(moved.conversations().length,6)
+  assert.equal(moved.state.agentSaverIds.planner,agents.planner)
+  assert.equal(moved.conversations(agents.planner).runs.length,3)
+  assert.equal(moved.conversations(agents.assets).runs.length,1)
+  await chat(moved,'multi-task')
+  const integration=moved.state.agentSaverIds.integration
+  const reopened=new ProjectManager(games).get(id)
+  await chat(reopened,'multi-task')
+  assert.equal(reopened.state.agentSaverIds.integration,integration)
+  assert.equal(reopened.conversations(integration).runs.length,2)
+  assert.equal(new Set([...Object.values(reopened.state.agentSaverIds),...reopened.state.features.map(f=>f.saverId)]).size,8)
   right.chat('stop-tools', [])
   while(right.state.busy && !right.progress().messages.some(m=>m.tools)) await delay(5)
   right.stop()

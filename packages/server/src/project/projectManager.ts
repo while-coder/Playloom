@@ -174,18 +174,8 @@ export class ProjectManager {
 
   create(name: string) {
     const id = randomUUID()
-    const stem = name.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || '游戏项目'
-    let folder = join(this.root, stem)
-    for (let suffix = 2; ; suffix++) {
-      try {
-        mkdirSync(folder)
-        break
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        folder = join(this.root, stem + ' (' + suffix + ')')
-      }
-    }
-    const store = new ProjectStore(folder)
+    const store = new ProjectStore(join(this.root, id))
+    mkdirSync(store.folder)
     mkdirSync(store.gameFolder)
     const state: Project = {id, name, concept:{phase:"research"}, saverIds: [], messages: [], busy: false, status: '', steps: [], revision: 0}
     store.save(state)
