@@ -3,7 +3,7 @@ import {ref,computed,nextTick,onMounted,getCurrentInstance} from 'vue'
 import {Spool,Layers,Plus,ArrowUp,Square,Paperclip,ChevronDown,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
 import type {Project,Task,Feature} from '@playloom/server/contracts'
 import {inspire,polish} from './inspiration'
-import {Lightbulb,Undo2} from 'lucide-vue-next'
+import {Lightbulb,Play,Undo2} from 'lucide-vue-next'
 import {gameTitle} from './gameTitle'
 import ModelPicker from './ModelPicker.vue'
 import PendingFiles from './PendingFiles.vue'
@@ -82,6 +82,7 @@ const dialog=ref<HTMLDialogElement>(),title=ref('')
 const deleteDialog=ref<HTMLDialogElement>(),deletingProject=ref<ProjectSummary>(),deleteError=ref('')
 const composer=ref<HTMLTextAreaElement>(),pending=ref<{file:File,preview?:string,path?:string}[]>([])
 const canSend=computed(()=>!sending.value&&!p.value?.busy&&!!(draft.value.trim()||pending.value.length))
+const canResume=computed(()=>p.value?.productionPending&&!p.value.busy)
 function queueFiles(files:FileList){
  for(const file of files){
    const preview=/^image\/(jpeg|png|webp)$/.test(file.type)?URL.createObjectURL(file):undefined
@@ -215,6 +216,15 @@ async function approve(version:string){
  sending.value=true
  try{await sync('/approve',{version,model:model.value||undefined})}
  finally{sending.value=false}
+}
+async function resumeProduction(){
+ if(sending.value||!canResume.value||!leave())return
+ sending.value=true
+ try{
+   await sync('/resume',{model:model.value||undefined})
+   panel.value=''
+   tab.value='游戏'
+ }finally{sending.value=false}
 }
 function submitConcept(text:string,generateConcept=false){
  draft.value=[text,draft.value.trim()].filter(Boolean).join('\n')
@@ -381,13 +391,16 @@ onMounted(async()=>{
    </template>
    <div v-if="p.busy" class="chat-progress">
     <div v-for="task in p.tasks?.filter(t=>t.state==='执行中')" :key="task.id">
-     <span class="pulse"/> {{task.title}} · {{task.status}}
+     <span class="pulse"/> {{task.title}} · <span v-if="task.retries">重试 {{task.retries}}/2 · </span>{{task.status}}
      <div v-for="step in task.steps.filter(s=>s.startsWith('›'))">{{step}}</div>
     </div>
    </div>
    <button v-if="has('editor.html')" class="card" @click="customEditor"><Gamepad2/>游戏专用编辑器<i></i>↗</button>
   </section>
-  <button v-if="p.status" class="progress" @click="showPanel('当前任务')"><span :class="{pulse:p.busy}"></span>{{p.status}}<i></i>{{p.tasks?.filter(t=>t.state==='完成').length}} / {{p.tasks?.length}} <ChevronDown/></button>
+  <div v-if="p.status" class="progress-actions">
+   <button class="progress" @click="showPanel('当前任务')"><span v-if="p.busy" class="pulse"></span>{{p.status}}<i></i>{{p.tasks?.filter(t=>t.state==='完成').length}} / {{p.tasks?.length}} <ChevronDown/></button>
+   <button v-if="canResume" class="primary" :disabled="sending" @click="resumeProduction"><Play/>继续制作</button>
+  </div>
   <footer>
    <PendingFiles :items="pending" :disabled="sending" @remove="removePending"/>
    <textarea @paste="paste" :disabled="sending" v-model="draft"  :placeholder="p.concept?.phase==='review'?'描述修改意见，发送后重新生成方案…':p.concept?.phase==='questions'?'追问选项、回复偏好或补充要求…':'描述游戏，或告诉我怎么改…'" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
@@ -471,8 +484,9 @@ onMounted(async()=>{
  </template>
  <template v-else-if="panel==='项目记忆'"><section v-for="(label,key) in labels"><b>{{label}}</b><p>{{notes[key]||'暂无记录'}}</p></section></template>
  <template v-else>
+  <button v-if="panel==='当前任务'&&canResume" class="primary" :disabled="sending" @click="resumeProduction"><Play/>继续制作</button>
   <section v-for="task in panel==='当前任务'?p.tasks:archive" :key="task.id">
-   <small>{{new Date(Number(task.id.split('-')[0])).toLocaleString()}} · {{task.feature||'项目'}} · {{task.state}}</small>
+   <small>{{new Date(Number(task.id.split('-')[0])).toLocaleString()}} · {{task.feature||'项目'}} · {{task.state}}<span v-if="task.retries"> · 重试 {{task.retries}}/2</span></small>
    <h3>{{task.title}}</h3>
    <small v-if="task.goal">Goal · {{task.goal}}</small>
    <p>{{task.reply||task.status}}</p>

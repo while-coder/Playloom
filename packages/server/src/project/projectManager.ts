@@ -59,14 +59,21 @@ export class ManagedProject {
     this.chat('确认当前游戏介绍和效果图，开始制作。', [], undefined, {approved:true, model})
   }
 
-  chat(text: string, images: string[], feature?: string, {approved=false,generateConcept=false,model,files}: {approved?:boolean,generateConcept?:boolean,model?:string,files?:string[]} = {}) {
+  resume(model?: string) {
+    this.requireIdle()
+    if (!this.state.productionPending || this.state.concept?.phase !== 'approved') throw Error('没有待继续的制作任务')
+    const saved = this.store.production
+    this.chat('继续制作', saved?.images ?? [], saved?.feature, {resume:true, model:model || saved?.model})
+  }
+
+  chat(text: string, images: string[], feature?: string, {approved=false,generateConcept=false,model,files,resume}: {approved?:boolean,generateConcept?:boolean,model?:string,files?:string[],resume?:boolean} = {}) {
     this.requireIdle()
     const concept = this.state.concept
     const references = concept && concept.phase !== 'approved'
       ? [...new Set([...this.state.messages.flatMap(m => m.user ? m.images ?? [] : []), ...images])]
       : images
     const paths = references.map(name => localFile(this.store.gameFolder, name))
-    const job = startWorkflow(this.codex, this.store, this.state, {text, images, paths, references, feature, approved, generateConcept, model, files})
+    const job = startWorkflow(this.codex, this.store, this.state, {text, images, paths, references, feature, approved, generateConcept, model, files, resume})
     this.job = job
     void job.done.catch(error => {
       this.state.busy = false

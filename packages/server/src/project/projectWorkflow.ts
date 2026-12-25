@@ -32,6 +32,19 @@ const roleSkills:Record<CodexRun['kind'],string[]>={
 type Result={reply:string,summary:string}&Record<typeof memoryKeys[number],string>
 type Assignment={feature:string,title:string,instruction:string,stage:number,files:string[]}
 type Plan={answer:string,tasks:Assignment[]}
+type Delivery=Result & {actions:PlayAction[]}
+type WorkOutput={task:Task,value:Result & {actions?:PlayAction[]}}
+type ReviewRecord={task:Task,findings:string,polish?:{task:Task,value:Delivery}}
+export interface ProductionCheckpoint {
+ demand:string
+ images:string[]
+ feature?:string
+ model?:string
+ assets?:Task
+ plan?:{task:Task,groups:Assignment[][]}
+ work:Record<number,WorkOutput>
+ reviews:ReviewRecord[]
+}
 
 const developer=`你是 Playloom 游戏制作助手。用中文简洁沟通。当前目录是独立的游戏项目，只在这里工作，不提交代码。
 用户要求制作或修改时，直接交付可玩的原创 Web 游戏，根目录 index.html，通过静态 HTTP 运行，资源相对路径，无构建步骤、无外部依赖。支持窗口缩放及触控。
@@ -83,7 +96,7 @@ function transfer(from:string,to:string,paths:string[]){
  }
 }
 
-export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,request:{text:string,images:string[],paths:string[],references:string[],feature?:string,approved:boolean,generateConcept:boolean,model?:string,files?:string[]}){
+export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,request:{text:string,images:string[],paths:string[],references:string[],feature?:string,approved:boolean,generateConcept:boolean,model?:string,files?:string[],resume?:boolean}){
  const {text,images,paths,feature:pin}=request
  const attachments=paths.map((path,index)=>({path,name:request.references[index]}))
  const base=store.gameFolder
@@ -98,8 +111,16 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
  }
  const brief=concept?.phase==='approved'?'已确认的游戏方案：'+JSON.stringify(concept.proposal)+
    '。遵循已选引擎，运行依赖随游戏本地交付，参考 game-intro.md 和 concept.png。':''
- const demand=request.approved?'\n请立即按方案制作可玩游戏。原始要求和反馈：'+
-   JSON.stringify(p.messages.filter(m=>m.user).map(m=>m.text)):text
+ const saved=request.resume?store.production:undefined
+ const mustProduce=request.approved||request.resume
+ const demand=saved?.demand??(mustProduce?'\n请立即按方案制作可玩游戏。原始要求和反馈：'+
+   JSON.stringify(p.messages.filter(m=>m.user).map(m=>m.text)):text)
+ const checkpoint:ProductionCheckpoint=saved??{
+   demand,images,feature:pin,work:{},reviews:[],
+   assets:production?p.tasks?.find(task=>task.title==='制作游戏资源'&&task.state==='完成'):undefined
+ }
+ checkpoint.model=request.model
+ if(mustProduce)store.production=checkpoint
  const skills=catalog(store.folder).skills.filter(s=>s.enabled)
  const skillGuidance=skills.length
    ? '\n根据当前任务自主选择相关 Skill，先读取对应的 SKILL.md，再按需要读取引用文件。不必逐个读取。usedSkills 仅填写本轮实际采用的 Playloom Skill 名称，未使用则返回空数组。'
@@ -149,8 +170,8 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      task.steps=session.steps
      if(changed&&session.busy)update()
    }
-   if(production && kind!=='review' && (kind!=='planner'||request.approved)){
-     task.goal=task.title+'。完成本次指令限定的全部交付和验收，遵循方案与文件范围，发现问题修复后复查。只读分派仅完成任务规划。'
+   if(production && !options.readonly){
+     task.goal=task.title+'。完成本次指令限定的全部交付和验收，遵循方案与文件范围，发现问题修复后复查。'
      options={...options,goal:task.goal}
      prompt+='\n本次使用原生 Goal，完成后调用 update_goal 标记 complete，无法继续时标记 blocked。稍后单独按此结构汇报：'+JSON.stringify(options.schema)
    }
@@ -195,6 +216,24 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    sync(session)
    return session
  }
+ async function retry<T>(task:Task,run:()=>Promise<T>):Promise<T>{
+   for(;;){
+     if(cancelled)throw Error('已停止')
+     try{
+       return await run()
+     }catch(error){
+       if(cancelled||!production||(task.retries??0)>=2){
+         task.state=cancelled?'已停止':'失败'
+         task.status=cancelled?'已停止':String(error)
+         throw error
+       }
+       task.retries=(task.retries??0)+1
+       task.note='上次失败：'+String(error).slice(0,300)
+       task.steps=[]
+       update()
+     }
+   }
+ }
  async function execute<T>(task:Task,agent:ProjectAgent|Feature,cwd:string,prompt:string,options:CodexOptions,extra:typeof attachments=[]):Promise<T>{
    if(cancelled)throw Error('已停止')
    const saverId=typeof agent==='string'
@@ -204,33 +243,18 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    const thread=codex.get(saverId)
    const kind=typeof agent==='string'?agent:'feature'
    if(!p.saverIds.includes(saverId))p.saverIds.push(saverId)
-   try{
-     const session=await call(task,thread,kind,cwd,prompt,options,extra)
+   return retry(task,async()=>{
+     const hint=task.retries?'\n上次执行未完成。请先核对已有成果，复用已完成的内容，继续完成本次任务并按指定结构返回。':''
+     const session=await call(task,thread,kind,cwd,prompt+hint,options,extra)
      if(cancelled||session.status!=='已完成')throw Error(session.status)
-     const replies=session.messages.filter(message=>!message.user)
-     let value=JSON.parse(replies.at(-1)?.text||'') as T & {usedSkills?:string[],tasks?:Assignment[]}
-     if(kind==='planner'&&request.approved&&!value.tasks?.length){
-       // The Goal report can summarize a plan without repeating its assignments.
-       for(const reply of replies.slice(0,-1).reverse()){
-         try{
-           const plan=JSON.parse(reply.text) as typeof value
-           if(Array.isArray(plan?.tasks)&&plan.tasks.length){
-             value=plan
-             break
-           }
-         }catch{ /* Earlier replies may be prose. */ }
-       }
-     }
+     const value=JSON.parse(session.messages.findLast(message=>!message.user)?.text||'') as T & {usedSkills?:string[],tasks?:Assignment[]}
+     if(kind==='planner'&&mustProduce&&!value.tasks?.length)throw Error('未生成开发任务')
      if(options.search && !session.searched && value && typeof value==='object' && 'sources' in value){
        value.sources=[]
      }
      task.reported=skills.filter(s=>value.usedSkills?.includes(s.name)).map(s=>s.name)
      return value
-   }catch(e){
-     task.state=cancelled?'已停止':'失败'
-     task.status=cancelled?'已停止':String(e)
-     throw e
-   }
+   })
  }
  function complete(task:Task,reply:string){
    task.state='完成';task.status='已完成';task.reply=reply
@@ -253,8 +277,10 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        }
      })
    }
-   let assets=''
-   if(request.approved){
+   let assets=checkpoint.assets?.reply??''
+   if(checkpoint.assets){
+     tasks.push(checkpoint.assets)
+   }else if(mustProduce&&!checkpoint.plan){
      p.status='制作游戏资源'
      const task=add(p.status)
      const result=await execute<{files:string[],note:string}>(task,'assets',base,brief+'\n'+demand,{
@@ -265,52 +291,73 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      })
      task.files=result.files.filter(file=>file && !file.startsWith('/') && !file.includes('..') && existsSync(join(base,file)))
      assets='资源交接：'+task.files.join('、')+'\n'+result.note
+     checkpoint.assets=task
      complete(task,assets)
    }
-   p.status='需求分析与任务分派'
-   const control=add(p.status)
-   const pinned=features.find(f=>f.id===pin)
-   const plan=await execute<Plan>(control,'planner',base,
-     context()+'\n功能列表（名称、功能目录、摘要）：'+JSON.stringify(features.map(f=>[f.name,'features/'+f.id,f.summary.slice(0,150)]))+
-     (pinned?'\n用户指定本次只处理「'+pinned.name+'」，返回一个任务或直接回答。':'')+'\n'+brief+'\n'+assets+'\n用户需求：'+demand+
-     (request.approved?'\n必须安排实际制作。复用已交付素材，安排缺失资源补充、加载和验收。':''),
-     {readonly:true,instructions:planner,schema:planSchema})
-   if(request.approved&&!plan.tasks.length){
-     control.state='失败';control.status='未生成开发任务，请重试'
-     throw Error(control.status)
+   let groups:Assignment[][]
+   if(checkpoint.plan){
+     groups=checkpoint.plan.groups
+     tasks.push(checkpoint.plan.task)
+   }else{
+     p.status='需求分析与任务分派'
+     const control=add(p.status)
+     const pinned=features.find(f=>f.id===pin)
+     const plan=await execute<Plan>(control,'planner',base,
+       context()+'\n功能列表（名称、功能目录、摘要）：'+JSON.stringify(features.map(f=>[f.name,'features/'+f.id,f.summary.slice(0,150)]))+
+       (pinned?'\n用户指定本次只处理「'+pinned.name+'」，返回一个任务或直接回答。':'')+'\n'+brief+'\n'+assets+'\n用户需求：'+demand+
+       (mustProduce?'\n必须安排实际制作。复用已交付素材，安排缺失资源补充、加载和验收。':''),
+       {readonly:true,instructions:planner,schema:planSchema})
+     if(!plan.tasks.length){
+       complete(control,plan.answer)
+       return plan.answer
+     }
+     for(const a of plan.tasks){
+       const name=a.feature.trim()||'核心玩法'
+       a.feature=pinned?.name||features.find(f=>f.name.toLowerCase()===name.toLowerCase())?.name||name
+       a.files=a.files.map(x=>x.replaceAll('\\','/').replace(/^\.\//,''))
+     }
+     groups=batches(plan.tasks,features)
+     if(production||plan.tasks.length>1){
+       groups.push([{feature:'',title:'集成与验证',instruction:'整合上述任务，核对原需求、接口与实际游戏，处理遗漏，验证并汇总。',stage:groups.at(-1)![0].stage+1,files:[]}])
+     }
+     checkpoint.plan={task:control,groups}
+     if(production)store.production=checkpoint
+     complete(control,plan.answer||plan.tasks.map(a=>a.title).join('、'))
    }
-   complete(control,plan.answer||plan.tasks.map(a=>a.title).join('、'))
-   if(!plan.tasks.length)return plan.answer
-   for(const a of plan.tasks){
-     const name=a.feature.trim()||'核心玩法'
-     a.feature=pinned?.name||features.find(f=>f.name.toLowerCase()===name.toLowerCase())?.name||name
-     a.files=a.files.map(x=>x.replaceAll('\\','/').replace(/^\.\//,''))
-   }
-   const groups=batches(plan.tasks,features)
-   const integration:Assignment={feature:'',title:'集成与验证',instruction:'整合上述任务，核对原需求、接口与实际游戏，处理遗漏，验证并汇总。',stage:groups.at(-1)![0].stage+1,files:[]}
-   if(production||plan.tasks.length>1)groups.push([integration])
+   // Keep the original batch ordering so parallel results retain their slots across restarts.
+   const assignments=groups.flat()
+   const integration=assignments.at(-1)!
    let actions:PlayAction[]=[]
-   const rows=new Map<Assignment,Task>()
-   for(const a of groups.flat())rows.set(a,add(a.title,a.stage,a.files,a.feature))
+   const rows=assignments.map((assignment,index)=>{
+     const savedWork=checkpoint.work[index]
+     if(!savedWork)return add(assignment.title,assignment.stage,assignment.files,assignment.feature)
+     tasks.push(savedWork.task)
+     return savedWork.task
+   })
    let result=''
    const reports:string[]=[]
+   let offset=0
    for(const group of groups){
      if(cancelled)throw Error('已停止')
      const parallel=group.length>1
      p.status=parallel?'并行制作 · '+group.length+' 项':group[0].title
-     const staged:string[]=[]
+     const cleanup=new Set<string>()
      try{
-       const outcomes=await Promise.allSettled(group.map(async a=>{
-         const task=rows.get(a)!
+       const outcomes=await Promise.allSettled(group.map(async (a,index)=>{
+         const slot=offset+index
+         const task=rows[slot]
+         const previous=checkpoint.work[slot]
          let feature=features.find(f=>f.name===a.feature)
          if(a.feature&&!feature){
            feature={id:randomUUID(),name:a.feature,summary:''}
            features.push(feature)
          }
          const cwd=parallel?join(store.metadataFolder,'staging',task.id):base
+         if(previous)return {task,cwd,feature,value:previous.value}
          const folder=feature?'features/'+feature.id:''
          if(parallel){
-           mkdirSync(cwd,{recursive:true});staged.push(cwd)
+           mkdirSync(cwd,{recursive:true})
+           cleanup.add(cwd)
            transfer(base,cwd,[...a.files,...ownedFiles(join(base,folder),folder+'/')])
          }
          if(folder)mkdirSync(join(cwd,folder,'assets'),{recursive:true})
@@ -321,9 +368,16 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
            ...(parallel?['工作区仅含你的文件。原工程只读路径 '+base+'。仅修改本功能专属目录和当前目录这些文件：'+a.files.join('、')+'。由平台负责合入，不维护其他文档。']:[]),
            contract].join('\n')
          const delivery=production && a===integration
-         const value=await execute<Result & {actions:PlayAction[]}>(task,feature??'integration',cwd,prompt+(delivery?'\n'+replay:''),{schema:delivery?deliverySchema:resultSchema,
+         const value=await execute<WorkOutput['value']>(task,feature??'integration',cwd,prompt+(delivery?'\n'+replay:''),{schema:delivery?deliverySchema:resultSchema,
            instructions:parallel?'你是 Playloom 游戏功能开发者。只在本次工作目录写入分配的文件，原工程只读。使用相对资源路径，静态 Web 游戏，无外部依赖。禁止提交。':undefined})
-         if(delivery)actions=value.actions
+         checkpoint.work[slot]={task,value}
+         if(production&&parallel){
+           // A finished peer must survive another worker failing before publication.
+           cleanup.delete(cwd)
+           task.state='等待'
+           task.status='等待同批任务合入'
+           update()
+         }
          return {task,cwd,feature,value}
        }))
        const failed=outcomes.find(o=>o.status==='rejected')
@@ -332,6 +386,10 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        for(const o of outcomes){
          if(o.status!=='fulfilled')continue
          const {task,cwd,feature,value}=o.value
+         result=value.reply
+         reports.push(task.title+'：'+value.summary+' '+result.slice(-600))
+         if(value.actions)actions=value.actions
+         if(task.state==='完成')continue
          if(parallel&&feature){
            const folder='features/'+feature.id
            task.files=[...new Set([...task.files,...ownedFiles(join(cwd,folder),folder+'/')])]
@@ -344,58 +402,77 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
            if(!existsSync(doc))writeFileSync(doc,'# '+feature.name+'\n\n'+feature.summary)
          }
          if(!parallel)store.saveMemory(value)
-         result=value.reply
-         reports.push(task.title+'：'+value.summary+' '+result.slice(-600))
          p.revision++
          complete(task,result)
+         if(parallel)cleanup.add(cwd)
        }
      }finally{
-       for(const path of staged)rmSync(path,{recursive:true,force:true})
+       for(const path of cleanup)rmSync(path,{recursive:true,force:true})
      }
+     offset+=group.length
    }
    if(!production)return result
-   const maxPolish=2
+   let remainingPolish=2
    for(let round=0;;round++){
      if(cancelled)throw Error('已停止')
-     p.status='实机截图与品质审核 · 第'+(round+1)+'轮'
-     const check=add(p.status,integration.stage+1+round*2)
-     check.state='执行中';check.status='浏览器回放'
-     update()
-     let evidence:Awaited<ReturnType<typeof playtest>>
-     try{
-       evidence=await playtest(base,join(store.metadataFolder,'reviews',check.id),actions,controller.signal)
-       check.screenshots=evidence.images.map(image=>image.name)
-     }catch(e){
-       check.state=cancelled?'已停止':'失败'
-       check.status='未完成浏览器回放：'+String(e).split('\n')[0]
-       throw Error(check.status)
+     let record=checkpoint.reviews[round]
+     if(record){
+       if(record.task.state==='完成')tasks.push(record.task)
+       if(record.polish){
+         tasks.push(record.polish.task)
+         actions=record.polish.value.actions
+         result=record.polish.value.reply
+         continue
+       }
+     }else{
+       p.status='实机截图与品质审核 · 第'+(round+1)+'轮'
+       const check=add(p.status,integration.stage+1+round*2)
+       check.state='执行中'
+       check.status='浏览器回放'
+       update()
+       const evidence=await retry(check,async()=>{
+         try{
+           return await playtest(base,join(store.metadataFolder,'reviews',check.id),actions,controller.signal)
+         }catch(error){
+           throw Error('未完成浏览器回放：'+String(error).split('\n')[0])
+         }
+       })
+       const {images,errors}=evidence
+       check.screenshots=images.map(image=>image.name)
+       const review=await execute<Review>(check,'review',base,[
+         brief,demand,images.length?'以本轮最新截图独立判断，不采信开发者自评。最后两张依次为开场、操作后画面。对照 concept.png 和 game-intro.md。':'本轮入口加载失败，无实机图，必须报告阻塞原因。',
+         '回放输入：'+JSON.stringify(actions),'运行异常：'+JSON.stringify(errors),
+         '检查是否进入实际玩法、方案内容量与变化、角色和场景辨识度、HUD、反馈和完整流程。检查代码与配置区分观测和推断。未进入玩法、关键缺失或明显占位必须返回具体 issues，给出可复测的修复要求。'
+       ].join('\n'),{readonly:true,instructions:'你是独立游戏品质审核员，只读，不修改项目。用中文返回本轮截图观察和阻塞交付的问题，仅在没有阻塞项时 passed=true。',schema:reviewSchema},images)
+       const findings=[review.observations,...review.issues.map(i=>i.category+' · '+i.evidence+' → '+i.fix),...errors].join('\n')
+       if(review.passed&&!review.issues.length&&!errors.length){
+         p.productionPending=false
+         store.production=undefined
+         complete(check,findings)
+         return result+'\n\n实机审核通过：'+review.observations
+       }
+       record={task:check,findings}
+       checkpoint.reviews.push(record)
+       if(!remainingPolish){
+         check.state='失败';check.status='审核未通过';check.reply=findings
+         throw Error('已完成两轮打磨，品质审核仍未通过。\n'+findings)
+       }
+       complete(check,'需打磨：'+findings)
      }
-     const review=await execute<Review>(check,'review',base,[
-       brief,demand,evidence.images.length?'以本轮最新截图独立判断，不采信开发者自评。最后两张依次为开场、操作后画面。对照 concept.png 和 game-intro.md。':'本轮入口加载失败，无实机图，必须报告阻塞原因。',
-       '回放输入：'+JSON.stringify(actions),'运行异常：'+JSON.stringify(evidence.errors),
-       '检查是否进入实际玩法、方案内容量与变化、角色和场景辨识度、HUD、反馈和完整流程。检查代码与配置区分观测和推断。未进入玩法、关键缺失或明显占位必须返回具体 issues，给出可复测的修复要求。'
-     ].join('\n'),{readonly:true,instructions:'你是独立游戏品质审核员，只读，不修改项目。用中文返回本轮截图观察和阻塞交付的问题，仅在没有阻塞项时 passed=true。',schema:reviewSchema},evidence.images)
-     const findings=[review.observations,...review.issues.map(i=>i.category+' · '+i.evidence+' → '+i.fix),...evidence.errors].join('\n')
-     if(review.passed&&!review.issues.length&&!evidence.errors.length){
-       complete(check,findings)
-       p.productionPending=false
-       return result+'\n\n实机审核通过：'+review.observations
-     }
-     if(round===maxPolish){
-       check.state='失败';check.status='审核未通过';check.reply=findings
-       throw Error('已完成两轮打磨，品质审核仍未通过。\n'+findings)
-     }
-     complete(check,'需打磨：'+findings)
+     const {task:check,findings}=record
+     const images=(check.screenshots??[]).map(name=>({name,path:join(store.metadataFolder,'reviews',check.id,name)}))
      p.status='按审核意见打磨 · 第'+(round+1)+'轮'
      const polish=add(p.status,check.stage+1)
-     const fixed=await execute<Result & {actions:PlayAction[]}>(polish,'polish',base,[
-       context(),brief,demand,'按本轮审核逐项修复并复测，保留已通过的内容。',evidence.images.length?'最后两张为开场及操作后截图。':'本轮入口加载失败，无实机图。',
+     const fixed=await execute<Delivery>(polish,'polish',base,[
+       context(),brief,demand,'按本轮审核逐项修复并复测，保留已通过的内容。',images.length?'最后两张为开场及操作后截图。':'本轮入口加载失败，无实机图。',
        findings,'上次操作：'+JSON.stringify(actions),replay,contract,'reply 汇总整款游戏的交付情况、操作和仍未验证的内容。'
-     ].join('\n'),{schema:deliverySchema},evidence.images)
+     ].join('\n'),{schema:deliverySchema},images)
      store.saveMemory(fixed)
      actions=fixed.actions
      result=fixed.reply
      p.revision++
+     record.polish={task:polish,value:fixed}
+     remainingPolish--
      complete(polish,result)
    }
  }

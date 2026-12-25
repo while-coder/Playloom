@@ -44,6 +44,61 @@ test('legacy projects with the same local IDs get independent savers', t => {
   assert.equal(reopened.conversations().length, 2)
 })
 
+test('production resumes failed parallel work without rerunning successful peers', {timeout:10000}, async t => {
+  const {games,projects}=setup(t)
+  const id=projects.create('resume').id
+  const project=projects.get(id)
+  const assets={id:'assets',title:'制作游戏资源',reply:'资源交接：sprite.png',state:'完成',files:['sprite.png'],steps:[]}
+  Object.assign(project.state,{concept:{phase:'approved'},productionPending:true,tasks:[assets]})
+  const calls=[]
+  const assignment=name=>({feature:name,title:name,instruction:'build '+name,files:[name+'.js'],stage:1})
+  const success=value=>({status:'已完成',messages:[{text:JSON.stringify(value)}],steps:[]})
+  const mockThread={
+    async send({kind,title,prompt,cwd,options}){
+      calls.push(title)
+      if(kind==='planner'){
+        assert.equal(options.goal,undefined)
+        assert.match(prompt,/资源交接：sprite.png/)
+        if(calls.length===1)return success({tasks:[]})
+        return success({tasks:[assignment('left'),assignment('right')]})
+      }
+      if(title==='right')throw Error('offline')
+      writeFileSync(join(cwd,'left.js'),'left')
+      return success({reply:'done',summary:'left finished'})
+    },
+  }
+  t.mock.method(project.codex,'get',()=>mockThread)
+  project.resume()
+  while(project.state.busy)await delay(5)
+  assert.deepEqual(calls,['需求分析与任务分派','需求分析与任务分派','left','right','right','right'])
+  assert.equal(project.state.tasks[1].retries,1)
+  assert.equal(project.state.tasks[1].state,'完成')
+  assert.equal(existsSync(join(project.store.gameFolder,'left.js')),false)
+  const resumed=new ProjectManager(games).get(id)
+  calls.length=0
+  let interrupt
+  t.mock.method(resumed.codex,'get',()=>({
+    async send({title,kind,cwd,prompt}){
+      calls.push(title)
+      if(kind==='integration'){
+        assert.match(prompt,/left finished/)
+        return new Promise(resolve=>{interrupt=()=>resolve({status:'已停止',steps:[]})})
+      }
+      writeFileSync(join(cwd,'right.js'),'right')
+      return success({reply:'done',summary:'right finished'})
+    },
+    stop(){interrupt()},
+  }))
+  resumed.resume()
+  while(resumed.state.busy&&!interrupt)await delay(5)
+  resumed.stop()
+  while(resumed.state.busy)await delay(5)
+  assert.equal(resumed.state.status,'已停止')
+  assert.deepEqual(calls,['right','集成与验证'])
+  assert.equal(resumed.readFile('left.js'),'left')
+  assert.equal(resumed.readFile('right.js'),'right')
+})
+
 test('workflows link savers across restarts and moves', {timeout: 60000}, async t => {
   const {root, games, projects} = setup(t)
   const codex = projects.get(projects.create('left').id).codex
@@ -107,10 +162,6 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   if (id===3) {
     if(params.input[0].text.includes('原生 Goal')||params.input[0].text==='blocked'){
       send({id,result:{turn:{id:'work'}}})
-      if (params.input[0].text.includes('必须安排实际制作')) {
-        send({method:'item/completed',params:{item:{type:'agentMessage',id:'goal-plan',phase:'final_answer',
-          text:JSON.stringify({usedSkills:[],answer:'已安排制作',tasks:[assignment]})}}})
-      }
       return
     }
     if (params.input[0].text === 'pause') return
@@ -141,7 +192,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
       {title:'目标设备',options:['手机','电脑'],multiple:true},
     ]} :
       schema?.engine ? {engine:'Phaser',reason:'2D',introduction:'跳跃',assets:'精灵',visual:'剪纸'} :
-      schema?.note ? {files:[],note:'绘制'} : plan ? {tasks:goal?[]:[assignment],answer:goal?'已完成只读分派':''} : {summary:'ok',reply:'done'}
+      schema?.note ? {files:[],note:'绘制'} : plan ? {tasks:[assignment],answer:''} : {summary:'ok',reply:'done'}
+    if(plan && goal)throw Error('planner must use direct structured output')
+    if(plan && process.env.PLAYLOOM_EMPTY_PLAN)value.tasks=[]
     if (schema?.questions && schema.reply) {
       value.reply = '已补充平板选项。'
       value.research = ''
@@ -297,7 +350,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(first.state.productionPending,false)
   assert.equal(first.conversations(agents.review).runs.length,2)
   assert.equal(first.conversations(agents.polish).runs.length,1)
-  assert.equal(first.state.tasks.filter(t=>t.goal).length,5)
+  assert.equal(first.state.tasks[1].goal,undefined)
+  assert.equal(first.state.tasks.filter(t=>t.goal).length,4)
+  assert.throws(()=>first.resume(),/没有待继续/)
   const check=first.state.tasks.at(-1)
   assert.deepEqual(check.screenshots,['opening.png','gameplay.png'])
   const server=new PlayloomServer(projects,root).start(0)
@@ -341,18 +396,40 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   await settle(rejected,'questions')
   rejected.chat('2D',[],undefined,{generateConcept:true})
   await settle(rejected,'review')
-  process.env.PLAYLOOM_FAIL_REVIEW='1'
+  process.env.PLAYLOOM_EMPTY_PLAN='1'
   try{
     rejected.approve(rejected.state.concept.version)
     while(rejected.state.busy)await delay(10)
     assert.equal(rejected.state.status,'任务失败')
-    assert.match(rejected.state.messages.at(-1).text,/审核仍未通过/)
-    assert.equal(rejected.conversations(rejected.state.agentSaverIds.polish).runs.length,2)
-    assert.equal(rejected.conversations(rejected.state.agentSaverIds.review).runs.length,3)
-    assert.equal(new ProjectManager(games).get(rejected.state.id).state.productionPending,true)
+    assert.equal(rejected.state.tasks.at(-1).retries,2)
+    assert.equal(rejected.conversations(rejected.state.agentSaverIds.planner).runs.length,3)
+  }finally{
+    delete process.env.PLAYLOOM_EMPTY_PLAN
+  }
+  const resumed=new ProjectManager(games).get(rejected.state.id)
+  process.env.PLAYLOOM_FAIL_REVIEW='1'
+  try{
+    resumed.resume()
+    assert.throws(()=>resumed.resume(),/尚未完成/)
+    while(resumed.state.busy)await delay(10)
+    assert.equal(resumed.state.status,'任务失败')
+    assert.match(resumed.state.messages.at(-1).text,/审核仍未通过/)
+    assert.equal(resumed.conversations(resumed.state.agentSaverIds.assets).runs.length,1)
+    assert.equal(resumed.conversations(resumed.state.agentSaverIds.polish).runs.length,2)
+    assert.equal(resumed.conversations(resumed.state.agentSaverIds.review).runs.length,3)
   }finally{
     delete process.env.PLAYLOOM_FAIL_REVIEW
   }
+  const finishing=new ProjectManager(games).get(rejected.state.id)
+  assert.equal(finishing.state.productionPending,true)
+  finishing.resume()
+  while(finishing.state.busy)await delay(10)
+  assert.equal(finishing.state.status,'已完成')
+  assert.ok(finishing.state.tasks.every(task=>task.state==='完成'))
+  assert.equal(finishing.conversations(finishing.state.agentSaverIds.integration).runs.length,1)
+  assert.equal(finishing.conversations(finishing.state.agentSaverIds.planner).runs.length,4)
+  assert.equal(finishing.conversations(finishing.state.agentSaverIds.polish).runs.length,3)
+  assert.equal(finishing.store.production,undefined)
   right.chat('stop-tools', [])
   while(right.state.busy && !right.progress().messages.some(m=>m.tools)) await delay(5)
   right.stop()

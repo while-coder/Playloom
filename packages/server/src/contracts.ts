@@ -66,6 +66,7 @@ export interface Feature {
  summary:string
 }
 export interface Task {
+ retries?:number
  goal?:string
  screenshots?:string[]
  available?:string[]

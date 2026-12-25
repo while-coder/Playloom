@@ -1,10 +1,12 @@
 import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import type {Project, Task} from '../contracts.ts'
+import type {ProductionCheckpoint} from './projectWorkflow.ts'
 
 export const memoryKeys = ['design', 'architecture', 'art', 'modules', 'decisions'] as const
 
 export class ProjectStore {
+  production?: ProductionCheckpoint
   readonly folder: string
   readonly gameFolder: string
   readonly metadataFolder: string
@@ -17,11 +19,16 @@ export class ProjectStore {
 
   read(): Project | undefined {
     const path = join(this.folder, 'project.json')
-    if (existsSync(this.gameFolder) && existsSync(path)) return JSON.parse(readFileSync(path, 'utf8'))
+    if (!existsSync(this.gameFolder) || !existsSync(path)) return
+    const {production, ...project} = JSON.parse(readFileSync(path, 'utf8'))
+    this.production = production
+    return project
   }
 
   save(project: Project) {
-    this.writeJSON(join(this.folder, 'project.json'), project)
+    // Publish the task states and their handoff data in the same atomic rename.
+    const snapshot = {...project, production:this.production}
+    this.writeJSON(join(this.folder, 'project.json'), snapshot)
   }
 
   saveTask(task: Task) {

@@ -113,7 +113,9 @@ main{grid-template-columns:100%;grid-template-rows:54% 46%}.workspace{grid-row:1
 header{padding:0 5px;gap:0}strong{font-size:0;padding-right:0;border:0}header button,header a.primary,nav button,.bar button{padding:6px;font-size:12px;gap:3px}
 .stage{padding:6px}footer{padding:5px;margin:5px}footer textarea{height:44px}section{padding:12px}nav{gap:0}.bar{gap:0}
 }
-.progress{margin:0 16px 10px;background:var(--selected);color:var(--selected-text);text-align:left}
+.progress-actions{display:flex;gap:8px;margin:0 16px 10px}
+.progress-actions .primary{flex:none}
+.progress{flex:1;background:var(--selected);color:var(--selected-text);text-align:left}
 footer select{max-width:45%;font-size:12px;padding:6px}
 .worklog{width:min(540px,100vw);overflow-wrap:anywhere}
 .worklog button{width:auto;margin:0}
