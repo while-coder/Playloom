@@ -6,6 +6,7 @@ import type {ToolActivity, CodexMessage, Session, SkillInfo} from '../contracts.
 import type {CodexEvent} from './conversationSaver.ts'
 
 export interface CodexOptions {
+  model?: string
   goal?: string
   skills?: SkillInfo[]
   readonly?: boolean
@@ -161,7 +162,7 @@ export class CodexTurn {
     const {cwd, options} = this.input
     const {thread} = this.session
     this.request(2, thread ? 'thread/resume' : 'thread/start', {
-      cwd, threadId: thread, sandbox: options.readonly ? 'read-only' : 'workspace-write', approvalPolicy: 'never',
+      cwd, threadId: thread, model: options.model, sandbox: options.readonly ? 'read-only' : 'workspace-write', approvalPolicy: 'never',
       developerInstructions: options.instructions, excludeTurns: thread ? true : undefined,
     })
   }
@@ -209,7 +210,7 @@ export class CodexTurn {
       this.record({type: 'thread', thread})
       session.status = '正在构思'
       this.request(3, 'turn/start', {
-        threadId: thread, cwd, outputSchema: options.goal ? undefined : options.schema,
+        threadId: thread, cwd, model: options.model, outputSchema: options.goal ? undefined : options.schema,
         input: [{type: 'text', text: prompt}, ...images.map(({path}) => ({type: 'localImage', path}))],
       })
     } else if (id === 7) {
@@ -222,7 +223,7 @@ export class CodexTurn {
         const text = '仅汇报刚才目标的实际结果，按指定 schema 输出，不执行新工作。'
         this.record({type: 'steer', text})
         this.request(3, 'turn/start', {
-          threadId: session.thread, cwd: this.input.cwd, outputSchema: this.input.options.schema,
+          threadId: session.thread, cwd: this.input.cwd, model: this.input.options.model, outputSchema: this.input.options.schema,
           input: [{type: 'text', text}],
         })
       } else {

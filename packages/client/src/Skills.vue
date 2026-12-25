@@ -44,10 +44,10 @@ onMounted(()=>load())
 </template>
 <style scoped>
 .skills{width:min(620px,100vw)}
-.issue{color:#ffb2a4}
-input{appearance:none;cursor:pointer;width:36px;height:20px;border-radius:20px;padding:3px;background:#50515c}
-input:checked{background:#9177e9}
-input:before{display:block;content:"";height:14px;width:14px;border-radius:50%;background:white}
+.issue{color:var(--danger)}
+input{appearance:none;cursor:pointer;width:36px;height:20px;border-radius:20px;padding:3px;background:var(--soft)}
+input:checked{background:var(--accent)}
+input:before{display:block;content:"";height:14px;width:14px;border-radius:50%;background:var(--on-accent)}
 input:checked:before{transform:translateX(16px)}
 input:focus-visible{outline:2px solid var(--accent)}
 </style>

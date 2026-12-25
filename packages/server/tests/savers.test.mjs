@@ -62,6 +62,8 @@ const send = msg => console.log(JSON.stringify(msg))
 let thread, goal, resumed, continued=false
 require('node:readline').createInterface({input:process.stdin}).on('line', async line => {
   const {id,method,params} = JSON.parse(line)
+  if(process.env.PLAYLOOM_TEST_MODEL && (id===2||id===3) && params.model!==process.env.PLAYLOOM_TEST_MODEL)
+    throw Error('wrong model for '+method)
   if (id===1 || id===5) send({id,result:{}})
   if (id===2) {
     resumed=!!params.threadId
@@ -121,7 +123,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
       if(params.input[0].text.includes('stop-tools')) return
       await new Promise(resolve=>setTimeout(resolve,100))
       send({method:'item/completed',params:{item:{...item,exitCode:1,aggregatedOutput:'private'}}})
-      send({method:'item/completed',params:{item:{type:'webSearch',id:'search',query:'游戏玩法'}}})
+      if (!schema.reply) send({method:'item/completed',params:{item:{type:'webSearch',id:'search',query:'游戏玩法'}}})
       send({method:'item/completed',params:{item:{type:'fileChange',id:'files',changes:[{kind:{type:'add'},path:process.cwd()+'/game.js'}]}}})
       send({method:'turn/plan/updated',params:{plan:[{step:'检查素材',status:'completed'}]}})
       send({method:'item/completed',params:{item:{type:'agentMessage',phase:'commentary',id:'progress',text:'已检查素材'}}})
@@ -129,9 +131,18 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
     if (schema?.note && !schema.files && !process.env.PLAYLOOM_TEST_NO_IMAGE) {
       require('node:fs').writeFileSync('concept.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
     }
-    const value = schema?.questions ? {research:'参考玩法',sources:['https://example.org','javascript:bad'],questions:[{title:'视角',options:['2D','3D']}]} :
+    const value = schema?.questions ? {research:'参考玩法',sources:['https://example.org','javascript:bad'],questions:[
+      {title:'视角',options:['2D','3D'],multiple:false},
+      {title:'目标设备',options:['手机','电脑'],multiple:true},
+    ]} :
       schema?.engine ? {engine:'Phaser',reason:'2D',introduction:'跳跃',assets:'精灵',visual:'剪纸'} :
       schema?.note ? {files:[],note:'绘制'} : plan ? {tasks:[{feature:'game',title:'work',instruction:'build',files:[],stage:1}]} : {summary:'ok',reply:'done'}
+    if (schema?.questions && schema.reply) {
+      value.reply = '已补充平板选项。'
+      value.research = ''
+      value.sources = ['https://example.net']
+      value.questions[1].options.push('平板')
+    }
     if (plan && params.input[0].text.includes('multi-task')) {
       value.tasks.push({...value.tasks[0],feature:'shop',title:'shop'})
     }
@@ -215,12 +226,18 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
     assert.equal(existsSync(join(project.store.gameFolder,'index.html')),false)
   }
   assert.throws(() => first.approve('fake'), /方案已更新/)
-  first.chat('build', [])
+  const attachment=first.upload('设计要求.txt',Buffer.from('build'))
+  process.env.PLAYLOOM_TEST_MODEL='test-research'
+  t.after(()=>{delete process.env.PLAYLOOM_TEST_MODEL})
+  first.chat('build', [],undefined,{model:'test-research',files:[attachment]})
   while(first.state.busy && !first.progress().messages.some(m=>m.tools)) await delay(5)
   const live=first.progress().messages
   assert.equal(live.find(m=>m.tools).tools[0].state,'执行中')
   assert.deepEqual(live.find(m=>m.plan).plan,['› 检查素材'])
   await settle(first,'questions')
+  delete process.env.PLAYLOOM_TEST_MODEL
+  assert.deepEqual(first.state.messages[0].files,[attachment])
+  assert.ok(first.conversations(first.state.agentSaverIds.research).runs[0].messages[0].text.includes(attachment))
   const messages=first.state.messages
   const group=messages.find(m=>m.tools)
   assert.deepEqual(group.tools.map(t=>t.state),['失败','完成','完成'])
@@ -231,7 +248,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(messages.at(-2).text,'已检查素材')
   assert.deepEqual(new ProjectManager(games).get(id).state.messages,messages)
   assert.deepEqual(first.state.concept.sources,['https://example.org'])
-  first.chat('2D', [])
+  assert.deepEqual(new ProjectManager(games).get(id).state.concept.questions.map(question=>question.multiple),[false,true])
+  first.chat('多来几个选项', [])
+  await settle(first,'questions')
+  assert.equal(first.state.messages.at(-1).text,'已补充平板选项。')
+  assert.deepEqual(first.state.concept.questions[1].options,['手机','电脑','平板'])
+  assert.equal(first.state.concept.research,'参考玩法')
+  assert.deepEqual(first.state.concept.sources,['https://example.org'])
+  assert.equal(first.state.agentSaverIds.design,undefined)
+  assert.equal(first.state.agentSaverIds.illustration,undefined)
+  first.chat('2D', [],undefined,{generateConcept:true})
   await settle(first,'review')
   const oldVersion = first.state.concept.version
   assert.ok(first.readFile('game-intro.md').includes('Phaser'))
@@ -245,18 +271,20 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   } finally {
     delete process.env.PLAYLOOM_TEST_NO_IMAGE
   }
-  first.chat('换一个方案', [])
+  first.chat('换一个方案', [],undefined,{generateConcept:true})
   await settle(first,'review')
   assert.throws(() => first.approve(oldVersion), /方案已更新/)
   const reopenedProject = new ProjectManager(games).get(id)
   assert.equal(reopenedProject.state.concept.version,first.state.concept.version)
   const agents=first.state.agentSaverIds
   assert.equal(first.conversations().length,3)
-  assert.equal(first.conversations(agents.research).runs.length,1)
+  assert.equal(first.conversations(agents.research).runs.length,2)
   assert.equal(first.conversations(agents.design).runs.length,3)
   assert.equal(first.conversations(agents.illustration).runs.length,3)
-  first.approve(reopenedProject.state.concept.version)
+  process.env.PLAYLOOM_TEST_MODEL='test-production'
+  first.approve(reopenedProject.state.concept.version,'test-production')
   while (first.state.busy) await delay(10)
+  delete process.env.PLAYLOOM_TEST_MODEL
   assert.equal(first.state.status,'已完成',JSON.stringify(first.state.messages))
   assert.equal(first.state.concept.phase,'approved')
   assert.throws(() => first.approve(reopenedProject.state.concept.version), /方案已更新/)
@@ -306,7 +334,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   const rejected=projects.get(projects.create('rejected').id)
   rejected.chat('build',[])
   await settle(rejected,'questions')
-  rejected.chat('2D',[])
+  rejected.chat('2D',[],undefined,{generateConcept:true})
   await settle(rejected,'review')
   process.env.PLAYLOOM_FAIL_REVIEW='1'
   try{

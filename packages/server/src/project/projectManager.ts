@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
-import {lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync} from 'node:fs'
-import {join, resolve} from 'node:path'
+import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {dirname, join, resolve} from 'node:path'
 import {zipSync} from 'fflate'
 import {CodexManager} from '../codex/codexManager.ts'
 import type {Project} from '../contracts.ts'
@@ -46,24 +46,24 @@ export class ManagedProject {
     this.store.save(this.state)
   }
 
-  approve(version: string) {
+  approve(version: string, model?: string) {
     this.requireIdle()
     const concept = this.state.concept
     if (concept?.phase !== 'review' || !version || version !== concept.version || !concept.proposal) {
       throw Error('方案已更新，请刷新后重新确认')
     }
     localFile(this.store.gameFolder, 'concept.png')
-    this.chat('确认当前游戏介绍和效果图，开始制作。', [], undefined, true)
+    this.chat('确认当前游戏介绍和效果图，开始制作。', [], undefined, {approved:true, model})
   }
 
-  chat(text: string, images: string[], feature?: string, approved = false) {
+  chat(text: string, images: string[], feature?: string, {approved=false,generateConcept=false,model,files}: {approved?:boolean,generateConcept?:boolean,model?:string,files?:string[]} = {}) {
     this.requireIdle()
     const concept = this.state.concept
     const references = concept && concept.phase !== 'approved'
       ? [...new Set([...this.state.messages.flatMap(m => m.user ? m.images ?? [] : []), ...images])]
       : images
     const paths = references.map(name => localFile(this.store.gameFolder, name))
-    const job = startWorkflow(this.codex, this.store, this.state, {text, images, paths, references, feature, approved})
+    const job = startWorkflow(this.codex, this.store, this.state, {text, images, paths, references, feature, approved, generateConcept, model, files})
     this.job = job
     void job.done.catch(error => {
       this.state.busy = false
@@ -181,5 +181,30 @@ export class ProjectManager {
     store.save(state)
     this.projects.set(id, new ManagedProject(state, store))
     return state
+  }
+
+  delete(id: string) {
+    const project = this.get(id)
+    project.requireIdle('请先停止当前任务，再删除项目')
+    const folder = project.store.folder
+    if (dirname(folder) !== this.root || !lstatSync(folder).isDirectory()) throw Error('项目目录不可删除')
+
+    // Move the project out of the list of active directories before removing its contents.
+    const staging = mkdtempSync(join(this.root, '.deleted-'))
+    try {
+      renameSync(folder, join(staging, 'project'))
+    } catch (error) {
+      rmdirSync(staging)
+      throw error
+    }
+
+    this.projects.delete(id)
+    try {
+      rmSync(staging, {recursive: true, maxRetries: 2})
+      return {filesRemoved: true}
+    } catch (error) {
+      console.error(error)
+      return {filesRemoved: false}
+    }
   }
 }

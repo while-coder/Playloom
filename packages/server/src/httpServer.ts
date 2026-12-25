@@ -1,11 +1,12 @@
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
-import {createServer, type IncomingMessage, type ServerResponse} from 'node:http'
+import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http'
 import type {AddressInfo} from 'node:net'
 import {extname} from 'node:path'
 import {localFile} from './files.ts'
 import type {ManagedProject, ProjectManager} from './project/projectManager.ts'
 import {catalog, configure} from './skills.ts'
+import {listModels} from './codex/models.ts'
 
 const host = '127.0.0.1'
 const types: Record<string, string> = {
@@ -47,7 +48,7 @@ function listen(port: number, handle: (req: IncomingMessage, res: ServerResponse
 export class PlayloomServer {
   private readonly projects: ProjectManager
   private readonly frontend: string
-  private readonly previews = new Map<ManagedProject, Promise<string>>()
+  private readonly previews = new Map<ManagedProject, Promise<Server>>()
 
   constructor(projects: ProjectManager, frontend: string) {
     this.projects = projects
@@ -77,14 +78,15 @@ export class PlayloomServer {
     const preview = listen(0, async (req, res, path) => {
       res.setHeader('Content-Security-Policy', "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors " + origin)
       if (req.method === 'PUT' && path === 'config.json') {
-        project.saveConfig(JSON.parse((await body(req)).toString()))
+        const config = JSON.parse((await body(req)).toString())
+        this.projects.get(project.state.id).saveConfig(config)
         res.end()
         return
       }
       serve(res, project.store.gameFolder, path)
     })
     await once(preview, 'listening')
-    return 'http://' + host + ':' + (preview.address() as AddressInfo).port + '/'
+    return preview
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse, path: string, origin: string) {
@@ -97,6 +99,10 @@ export class PlayloomServer {
     res.setHeader('Content-Type', 'application/json')
     const [, id, action, saverId, ...extra] = path.split('/')
     const post = req.method === 'POST'
+    if (!post && id === 'models') {
+      res.end(JSON.stringify(await listModels()))
+      return
+    }
     const data = post && action !== 'upload' ? JSON.parse((await body(req)).toString()) : {}
     if (id === 'skills' || action === 'skills') {
       const folder = id === 'skills' ? undefined : this.projects.get(id).store.folder
@@ -113,13 +119,21 @@ export class PlayloomServer {
     if (post) {
       if (action === 'stop') project.stop()
       else if (action === 'name') project.rename(data.name)
-      else {
+      else if (action === 'delete' && saverId === undefined) {
+        const result = this.projects.delete(id)
+        const preview = this.previews.get(project)
+        this.previews.delete(project)
+        void preview?.then(server => { server.close() }, () => {})
+        res.end(JSON.stringify(result))
+        return
+      } else {
         project.requireIdle()
-        if (action === 'chat') project.chat(data.text, data.images || [], data.feature)
-        else if (action === 'approve') project.approve(data.version)
+        if (action === 'chat') project.chat(data.text, data.images || [], data.feature, {model:data.model, files:data.files, generateConcept:data.generateConcept === true})
+        else if (action === 'approve') project.approve(data.version, data.model)
         else if (action === 'upload') {
           const name = decodeURIComponent(req.headers.filename as string)
-          res.end(JSON.stringify(project.upload(name, await body(req), req.headers.feature)))
+          const content = await body(req)
+          res.end(JSON.stringify(this.projects.get(id).upload(name, content, req.headers.feature)))
           return
         } else if (action === 'save') project.saveFile(data.path, data.text)
       }
@@ -143,12 +157,20 @@ export class PlayloomServer {
       res.setHeader('Content-Disposition', 'attachment; filename=game.zip')
       res.end(project.exportZip())
       return
+    } else if (action === 'attachment') {
+      const file = localFile(project.store.gameFolder, path.slice(('api/' + id + '/attachment/').length))
+      res.setHeader('Content-Type', 'application/octet-stream')
+      res.setHeader('Content-Disposition', 'attachment')
+      res.end(readFileSync(file))
+      return
     } else if (action === 'file') {
       res.end(JSON.stringify(project.readFile(path.slice(('api/' + id + '/file/').length))))
       return
     }
 
-    const url = await this.preview(project, origin)
+    const preview = await this.preview(project, origin)
+    if (!preview.listening) throw Error('项目预览已关闭')
+    const url = 'http://' + host + ':' + (preview.address() as AddressInfo).port + '/'
     res.end(JSON.stringify({...project.state, url, files: project.files()}))
   }
 }

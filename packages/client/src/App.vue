@@ -1,19 +1,66 @@
 <script setup lang="ts">
 import {ref,computed,nextTick,onMounted,getCurrentInstance} from 'vue'
-import {Spool,Layers,Plus,ArrowUp,Square,Paperclip,ChevronDown,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft} from 'lucide-vue-next'
+import {Spool,Layers,Plus,ArrowUp,Square,Paperclip,ChevronDown,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
 import type {Project,Task,Feature} from '@playloom/server/contracts'
 import {inspire,polish} from './inspiration'
 import {Lightbulb,Undo2} from 'lucide-vue-next'
 import {gameTitle} from './gameTitle'
+import ModelPicker from './ModelPicker.vue'
+import PendingFiles from './PendingFiles.vue'
 import ChatActivity from './ChatActivity.vue'
 import ConceptPanel from './ConceptPanel.vue'
 import Skills from './Skills.vue'
+const themePreference=localStorage.getItem('playloom.theme')
+if(themePreference==='light'||themePreference==='dark')document.documentElement.dataset.theme=themePreference
+function toggleTheme(){
+ const root=document.documentElement
+ const theme=root.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')
+ const next=theme==='dark'?'light':'dark'
+ root.dataset.theme=next
+ localStorage.setItem('playloom.theme',next)
+}
 const skillsOpen=ref(false)
 type View=Project & {url:string,files:{name:string,size:number}[]}
+type ProjectSummary=Pick<Project,'id'|'name'|'busy'>
 type Progress=Pick<Project,'busy'|'status'|'steps'|'tasks'|'messages'> & {messageStart:number}
-const p=ref<View>(),list=ref<Pick<Project,'id'|'name'|'busy'>[]>([])
-const drawer=ref(false),tab=ref('游戏'),filter=ref('全部'),mobile=ref(false)
-const draft=ref(''),images=ref<string[]>([]),upload=ref<HTMLInputElement>(),sending=ref(false)
+const p=ref<View>(),list=ref<ProjectSummary[]>([])
+const projectMenuOpen=ref(false),projectMenuToggle=ref<HTMLButtonElement>()
+const tab=ref('游戏'),filter=ref('全部'),mobile=ref(false)
+const projectItems=computed(()=>list.value.map(item=>p.value?.id===item.id?p.value:item))
+function closeProjectMenu(){
+ projectMenuOpen.value=false
+ if(projectMenuToggle.value?.offsetWidth)projectMenuToggle.value.focus()
+}
+const conversationWidth=ref<number>()
+const conversationResize=ref<{pointerId:number,startX:number,startWidth:number}>()
+function startConversationResize(event:PointerEvent){
+ if(event.button!==0||conversationResize.value)return
+ const handle=event.currentTarget as HTMLElement
+ event.preventDefault()
+ handle.setPointerCapture(event.pointerId)
+ conversationResize.value={pointerId:event.pointerId,startX:event.clientX,startWidth:handle.parentElement!.offsetWidth}
+}
+function moveConversationResize(event:PointerEvent){
+ const resize=conversationResize.value
+ if(resize?.pointerId!==event.pointerId)return
+ conversationWidth.value=resize.startWidth+event.clientX-resize.startX
+}
+function endConversationResize(event:PointerEvent){
+ if(conversationResize.value?.pointerId!==event.pointerId)return
+ const handle=event.currentTarget as HTMLElement
+ if(conversationWidth.value!==undefined)conversationWidth.value=handle.parentElement!.offsetWidth
+ conversationResize.value=undefined
+}
+const draft=ref(''),upload=ref<HTMLInputElement>(),sending=ref(false)
+const model=ref(localStorage.getItem('playloom.model')||'')
+const models=ref<{model:string,displayName:string}[]>([])
+const modelError=ref('')
+async function loadModels(){
+ modelError.value=''
+ try{models.value=await api('models')}
+ catch(e){modelError.value=String(e)}
+}
+const assetUpload=ref<HTMLInputElement>()
 const uploadOwner=ref(''),pin=ref(''),panel=ref(''),assetOwner=ref('')
 const archive=ref<Task[]>([]),notes=ref<Record<string,string>>({})
 const labels:Record<string,string>={design:'游戏设计',architecture:'技术架构',art:'美术规范',modules:'模块索引',decisions:'关键决策'}
@@ -32,7 +79,24 @@ function assetsFor(feature:Feature){
 const selected=ref(''),source=ref(''),original=ref(''),error=ref('')
 const chat=ref<HTMLElement>(),screen=ref<HTMLElement>(),frame=ref<HTMLIFrameElement>()
 const dialog=ref<HTMLDialogElement>(),title=ref('')
-const composer=ref<HTMLTextAreaElement>(),pending=ref<File[]>([])
+const deleteDialog=ref<HTMLDialogElement>(),deletingProject=ref<ProjectSummary>(),deleteError=ref('')
+const composer=ref<HTMLTextAreaElement>(),pending=ref<{file:File,preview?:string,path?:string}[]>([])
+const canSend=computed(()=>!sending.value&&!p.value?.busy&&!!(draft.value.trim()||pending.value.length))
+function queueFiles(files:FileList){
+ for(const file of files){
+   const preview=/^image\/(jpeg|png|webp)$/.test(file.type)?URL.createObjectURL(file):undefined
+   pending.value.push({file,preview})
+ }
+}
+function paste(event:ClipboardEvent){
+ const files=event.clipboardData?.files
+ if(!files?.length||sending.value)return
+ event.preventDefault()
+ queueFiles(files)
+}
+function removePending(index:number,count=1){
+ for(const item of pending.value.splice(index,count))if(item.preview)URL.revokeObjectURL(item.preview)
+}
 const suggestion=ref<{original:string,generate:typeof inspire}>()
 function suggest(generate:typeof inspire){
  const previous=suggestion.value
@@ -79,22 +143,42 @@ async function sync(action='',data?:unknown){
  if(n!==serial||id!==current)return
  const scroll=followsChat()||action==='/chat'
  p.value=result
+ const item=list.value.find(item=>item.id===id)
+ if(item){item.name=result.name;item.busy=result.busy}
  if(scroll)await scrollChat(id)
 }
 const defaultTitle='未命名游戏'
-async function open(id=''){
+async function createProject(name:string){
+ const project:ProjectSummary=await api('',{name})
+ list.value.push({id:project.id,name:project.name,busy:project.busy})
+ return project.id
+}
+function switchProject(id:string){
+ current=id
+ if(id)location.hash=id
+ else history.replaceState(history.state,'',location.pathname+location.search)
+ p.value=undefined
+ if(projectMenuOpen.value)closeProjectMenu()
+ removePending(0,pending.value.length);uploadOwner.value='';suggestion.value=undefined
+ pin.value=assetOwner.value=panel.value='';archive.value=[];notes.value={}
+ reset();draft.value='';filter.value='全部';tab.value='游戏'
+}
+async function startNewGame(){
+ if(sending.value||!leave())return
+ if(current||location.hash)switchProject('')
+ else if(projectMenuOpen.value)closeProjectMenu()
+ await nextTick()
+ composer.value?.focus()
+}
+async function open(id:string){
+ if(p.value?.id===id){closeProjectMenu();return}
  if(sending.value||!leave())return
  sending.value=true
  try{
-   if(!id)id=(await api('',{name:defaultTitle})).id
-   current=id;location.hash=id;drawer.value=false;p.value=undefined
-   pending.value=[];uploadOwner.value='';suggestion.value=undefined
-   pin.value=assetOwner.value=panel.value='';archive.value=[];notes.value={}
-   reset();draft.value='';images.value=[];filter.value='全部';tab.value='游戏'
+   switchProject(id)
    await sync()
  }finally{sending.value=false}
 }
-async function projects(){list.value=await api();drawer.value=true}
 function nameDialog(){
  title.value=p.value!.name
  dialog.value?.showModal()
@@ -103,50 +187,77 @@ async function submitName(){
  await sync('/name',{name:title.value})
  dialog.value?.close()
 }
-async function approve(version:string){
- if(sending.value||p.value?.busy||draft.value.trim()||images.value.length||!leave())return
+function confirmProjectDeletion(project:ProjectSummary){
+ deletingProject.value=project
+ deleteError.value=''
+ deleteDialog.value?.showModal()
+}
+async function deleteProject(){
+ const project=deletingProject.value
+ if(!project||sending.value)return
+ const wasCurrent=current===project.id
  sending.value=true
- try{await sync('/approve',{version})}
+ deleteError.value=''
+ try{
+   const {filesRemoved}=await api(project.id+'/delete',{})
+   if(typeof filesRemoved!=='boolean')throw Error('服务未确认删除，请重启 Playloom 后重试。')
+   serial++
+   list.value=list.value.filter(item=>item.id!==project.id)
+   if(wasCurrent)switchProject('')
+   deleteDialog.value?.close()
+   if(!filesRemoved)report('项目已从列表移除，部分文件未能清理。')
+ }catch(e){deleteError.value=e instanceof Error?e.message:String(e)}
+ finally{sending.value=false}
+ if(wasCurrent&&!current){await nextTick();composer.value?.focus()}
+}
+async function approve(version:string){
+ if(sending.value||p.value?.busy||draft.value.trim()||pending.value.length||!leave())return
+ sending.value=true
+ try{await sync('/approve',{version,model:model.value||undefined})}
  finally{sending.value=false}
 }
-function submitConcept(text:string){
+function submitConcept(text:string,generateConcept=false){
  draft.value=[text,draft.value.trim()].filter(Boolean).join('\n')
- return send()
+ return send(generateConcept)
 }
-async function send(){
- if(!draft.value.trim()||sending.value||p.value?.busy||!leave())return
+async function send(generateConcept=false){
+ if(!canSend.value||!leave())return
  reset()
  sending.value=true
  try{
+   const text=draft.value.trim()?draft.value:'请参考附件。'
+   const name=draft.value.trim()?gameTitle(draft.value):pending.value[0].file.name
    if(!current){
-     const project=await api('',{name:gameTitle(draft.value)})
-     current=project.id
+     current=await createProject(name)
      location.hash=current
    }else if(p.value?.name===defaultTitle&&!p.value.messages.length){
-     await sync('/name',{name:gameTitle(draft.value)})
+     await sync('/name',{name})
    }
-   while(pending.value.length){
-     await uploadFile(pending.value[0])
-     pending.value.shift()
+   const images:string[]=[],files:string[]=[]
+   uploadOwner.value=pin.value
+   for(const item of pending.value){
+     const path:string=item.path??=await api(current+'/upload',item.file)
+     if(item.preview)images.push(path)
+     else files.push(path)
    }
    if(p.value?.concept&&p.value.concept.phase!=='approved')tab.value='游戏'
-   await sync('/chat',{text:draft.value,images:images.value,feature:pin.value})
-   draft.value='';images.value=[]
+   await sync('/chat',{text,images,files,feature:pin.value,model:model.value||undefined,generateConcept})
+   draft.value='';removePending(0,pending.value.length)
  }finally{sending.value=false}
 }
-async function uploadFile(file:File){
- const name=await api(current+'/upload',file)
- if(/^image\/(jpeg|png|webp)$/.test(file.type))images.value.push(name)
- else draft.value+=' @'+name+' '
-}
-async function attach(){
+function attach(){
  const input=upload.value!
+ queueFiles(input.files!)
+ input.value=''
+}
+async function uploadAssets(event:Event){
+ const input=event.target as HTMLInputElement
  const files=Array.from(input.files||[])
  input.value=''
- if(!p.value){pending.value.push(...files);return}
+ uploadOwner.value=assetOwner.value
  sending.value=true
  try{
-   for(const file of files)await uploadFile(file)
+   for(const file of files)await api(current+'/upload',file)
    await sync()
  }finally{sending.value=false}
 }
@@ -175,10 +286,20 @@ function switchTab(name:string){
  }
 }
 onMounted(async()=>{
- list.value=await api()
- const id=list.value.find(x=>x.id===location.hash.slice(1))?.id
- if(id)await open(id)
- else composer.value?.focus()
+ void loadModels()
+ let nextListRefresh=0
+ async function refreshProjects(){
+   nextListRefresh=Date.now()+4000
+   const n=serial
+   const items:ProjectSummary[]=await api()
+   if(n===serial&&!sending.value)list.value=items
+ }
+ try{
+   await refreshProjects()
+   const id=list.value.find(x=>x.id===location.hash.slice(1))?.id
+   if(id)await open(id)
+   else composer.value?.focus()
+ }catch(e){report(e)}
  async function poll(){
    try{
      if(p.value?.busy&&!sending.value){
@@ -202,6 +323,7 @@ onMounted(async()=>{
          }
        }
      }
+     if(!sending.value&&Date.now()>=nextListRefresh)await refreshProjects()
    }catch(e){report(e)}
    setTimeout(poll,p.value?.busy?280:650)
  }
@@ -209,15 +331,35 @@ onMounted(async()=>{
 })
 </script>
 <template>
-<header :class="{fresh:!p}">
- <strong><Spool :size="26"/> Playloom</strong><button title="我的项目" :disabled="sending" @click="projects"><PanelLeft/> {{p?.name||'我的项目'}} <ChevronDown/></button>
- <button v-if="p" title="重命名" @click="nameDialog()"><Pencil/></button>
- <i></i><button title="Skill 管理" @click="skillsOpen=true"><Sparkles/>Skills</button>
- <button :disabled="sending" @click="open()"><Plus/>新建游戏</button>
+<header>
+ <button ref="projectMenuToggle" class="project-menu-toggle" title="项目菜单" aria-label="项目菜单"
+  aria-controls="project-sidebar" :aria-expanded="projectMenuOpen" @click="projectMenuOpen=!projectMenuOpen" @keydown.esc="closeProjectMenu"><PanelLeft/></button>
+ <strong><Spool :size="26"/> Playloom</strong>
+ <button v-if="p" class="project-title" :title="p.name+' · 重命名'" :aria-label="'重命名 '+p.name" @click="nameDialog()"><span>{{p.name}}</span><Pencil/></button>
+ <i></i><button title="切换亮色或暗色" aria-label="切换亮色或暗色" @click="toggleTheme"><SunMoon/></button>
+ <button title="Skill 管理" @click="skillsOpen=true"><Sparkles/>Skills</button>
+ <button :disabled="sending" @click="startNewGame"><Plus/>新建游戏</button>
  <a v-if="p&&has('index.html')" class="primary" :href="'/api/'+p.id+'/zip'"><Download/>导出游戏</a>
 </header>
 <Skills v-if="skillsOpen" :project="p?.id" @close="skillsOpen=false"/>
-<main v-if="p">
+<div class="studio-layout">
+<button v-if="projectMenuOpen" class="project-menu-backdrop" aria-label="关闭项目菜单" tabindex="-1" @click="closeProjectMenu"></button>
+<aside id="project-sidebar" class="project-sidebar" :class="{open:projectMenuOpen}" @keydown.esc="closeProjectMenu">
+ <h2>项目</h2>
+ <nav class="project-list" aria-label="项目列表">
+  <div v-for="item in projectItems" :key="item.id" class="project-row">
+   <button class="project-open" :title="item.name" :aria-current="p?.id===item.id?'true':undefined"
+    :disabled="sending&&p?.id!==item.id" @click="open(item.id)">
+    <FolderOpen aria-hidden="true"/><span class="project-name">{{item.name}}</span><small v-if="item.busy">制作中</small>
+   </button>
+   <button class="project-delete" :aria-label="'删除项目 '+item.name" :title="item.busy?'请先停止当前任务':'删除项目'"
+    :disabled="sending||item.busy" @click="confirmProjectDeletion(item)"><Trash2 aria-hidden="true"/></button>
+  </div>
+  <p v-if="!list.length">暂无项目</p>
+ </nav>
+</aside>
+<main v-if="p" :class="{'resizing-conversation':conversationResize}"
+ :style="conversationWidth===undefined?undefined:{'--conversation-width':conversationWidth+'px'}">
  <aside>
   <div class="bar"><Sparkles class="accent"/>创作对话<i></i><button @click="showPanel('功能')"><Layers/>功能与记忆</button></div>
   <section ref="chat">
@@ -233,6 +375,7 @@ onMounted(async()=>{
    <ChatActivity v-if="m.tools || m.plan" :message="m"/>
    <article v-else :class="{user:m.user}">
     <em v-if="!m.user"><Spool/> {{m.task?'Codex · '+m.task:'Playloom'}}</em>
+    <a v-for="file in m.files" :key="file" :href="'/api/'+p.id+'/attachment/'+pathUrl(file)" :download="file.split('/').at(-1)?.slice(37)"><Paperclip/>{{file.split('/').at(-1)?.slice(37)}}</a>
     <img v-for="im in m.images" :src="p.url+pathUrl(im)">{{m.text}}
    </article>
    </template>
@@ -246,16 +389,19 @@ onMounted(async()=>{
   </section>
   <button v-if="p.status" class="progress" @click="showPanel('当前任务')"><span :class="{pulse:p.busy}"></span>{{p.status}}<i></i>{{p.tasks?.filter(t=>t.state==='完成').length}} / {{p.tasks?.length}} <ChevronDown/></button>
   <footer>
-   <button v-for="(im,j) in images" @click="images.splice(j,1)"><img :src="p.url+pathUrl(im)"><X/></button>
-   <textarea :disabled="sending" v-model="draft"  :placeholder="p.concept?.phase==='review'?'描述修改意见，发送后重新生成方案…':p.concept?.phase==='questions'?'回复你的偏好，或补充要求…':'描述游戏，或告诉我怎么改…'" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
+   <PendingFiles :items="pending" :disabled="sending" @remove="removePending"/>
+   <textarea @paste="paste" :disabled="sending" v-model="draft"  :placeholder="p.concept?.phase==='review'?'描述修改意见，发送后重新生成方案…':p.concept?.phase==='questions'?'追问选项、回复偏好或补充要求…':'描述游戏，或告诉我怎么改…'" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
    <div class="row"><input hidden multiple ref="upload" type="file" @change="attach">
-    <button title="添加素材" :disabled="p.busy||sending" @click="uploadOwner=pin;upload?.click()"><Paperclip/></button>
+    <button title="添加素材" :disabled="p.busy||sending" @click="upload?.click()"><Paperclip/></button>
+    <ModelPicker v-model="model" :models="models" :error="modelError" :disabled="sending||!!p?.busy" @retry="loadModels"/>
     <select v-model="pin" title="指定本轮维护的功能" :disabled="p.busy||sending"><option value="">自动识别</option><option v-for="f in p.features" :value="f.id">{{f.name}}</option></select>
     <button title="功能与记忆" @click="showPanel('功能')"><Layers/></button><i></i>
     <button v-if="p.busy" class="primary" @click="sync('/stop',{})"><Square/>停止</button>
-    <button v-else class="primary round" title="发送" :disabled="!draft.trim()||sending" @click="send"><ArrowUp/></button>
+    <button v-else class="primary round" title="发送" :disabled="!canSend" @click="send()"><ArrowUp/></button>
    </div>
   </footer>
+  <div class="conversation-resize" role="separator" aria-orientation="vertical" title="拖动调整对话区宽度"
+   @pointerdown="startConversationResize" @pointermove="moveConversationResize" @lostpointercapture="endConversationResize"></div>
  </aside>
  <div class="workspace">
   <div class="bar"><nav><button v-for="[name,icon] in tabs" :class="{active:name===tab}" @click="switchTab(name)"><component :is="icon"/>{{name}}</button></nav><i></i>
@@ -268,13 +414,13 @@ onMounted(async()=>{
   <div v-if="tab==='游戏'" class="stage" ref="screen">
    <ConceptPanel v-if="p.concept&&p.concept.phase!=='approved'" :key="p.id+(p.concept.version||p.concept.phase)"
     :concept="p.concept" :url="p.url" :busy="p.busy||sending" :status="p.status"
-    :editing="!!draft.trim()||!!images.length" @submit="submitConcept" @approve="approve"/>
+    :editing="!!draft.trim()||!!pending.length" @submit="submitConcept" @approve="approve"/>
    <iframe v-else-if="has('index.html')" ref="frame" sandbox="allow-scripts allow-same-origin allow-pointer-lock" :key="p.revision" :src="p.url" :class="{mobile}"></iframe>
    <div v-else class="empty"><Gamepad2 :size="54"/><h2>{{p.busy?'正在制作游戏…':'等待第一个创意'}}</h2>生成 index.html 后将在这里预览</div>
   </div>
   <div v-else-if="tab==='资源'" class="assets">
    <div class="row"><select v-if="p.features?.length" v-model="assetOwner"><option value="">整个项目</option><option v-for="f in p.features" :value="f.id">{{f.name}}</option></select>
-   <button v-for="k in kinds" :class="{active:filter===k}" @click="filter=k">{{k}} {{scoped?.filter(f=>k==='全部'||kind(f.name)===k).length}}</button><i></i><button :disabled="p.busy" @click="uploadOwner=assetOwner;upload?.click()"><Plus/>上传</button></div>
+   <button v-for="k in kinds" :class="{active:filter===k}" @click="filter=k">{{k}} {{scoped?.filter(f=>k==='全部'||kind(f.name)===k).length}}</button><i></i><input hidden multiple type="file" ref="assetUpload" @change="uploadAssets"><button :disabled="p.busy||sending" @click="assetUpload?.click()"><Plus/>上传</button></div>
    <div class="grid"><div v-for="f in visible" class="tile">
     <img v-if="kind(f.name)==='图片'" :src="p.url+pathUrl(f.name)">
     <audio v-else-if="kind(f.name)==='音频'" controls :src="p.url+pathUrl(f.name)"></audio>
@@ -297,18 +443,19 @@ onMounted(async()=>{
 <div v-else class="welcome">
  <h1>想做一款什么游戏？</h1>
  <div class="first-chat">
-  <div class="row"><button v-for="(file,j) in pending" :disabled="sending" @click="pending.splice(j,1)">{{file.name}} <X/></button></div>
-  <textarea ref="composer" v-model="draft" @input="suggestion=undefined" :disabled="sending" placeholder="描述你想要的游戏…" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
+   <PendingFiles :items="pending" :disabled="sending" @remove="removePending"/>
+  <textarea @paste="paste" ref="composer" v-model="draft" @input="suggestion=undefined" :disabled="sending" placeholder="描述你想要的游戏…" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
   <div class="row">
    <input hidden multiple ref="upload" type="file" @change="attach">
    <button title="添加素材" :disabled="sending" @click="upload?.click()"><Plus/></button>
    <button title="换一个游戏灵感" :disabled="sending" @click="suggest(inspire)"><Lightbulb/>灵感</button>
    <button title="随机补充引导和操作反馈" :disabled="sending||!draft.trim()" @click="suggest(polish)"><Sparkles/>润色</button>
    <button v-if="suggestion" title="恢复原文" :disabled="sending" @click="undoSuggestion"><Undo2/></button>
-   <i></i><small v-if="sending">正在创建项目…</small>
-   <button class="round" title="提交需求并调研" :disabled="sending||!draft.trim()" @click="send"><ArrowUp/></button>
+   <i></i><ModelPicker v-model="model" :models="models" :error="modelError" :disabled="sending" @retry="loadModels"/><small v-if="sending&&!deletingProject">正在创建项目…</small>
+   <button class="primary round" title="提交需求并调研" :disabled="!canSend" @click="send()"><ArrowUp/></button>
   </div>
  </div>
+</div>
 </div>
 <div v-if="panel&&p" class="mask" @click.self="panel=''"><div class="drawer worklog">
  <div class="row"><h2>{{p.name}}</h2><i></i><button @click="panel=''"><X/></button></div>
@@ -343,8 +490,15 @@ onMounted(async()=>{
   <p v-if="!(panel==='当前任务'?p.tasks:archive)?.length">暂无任务</p>
  </template>
 </div></div>
-<div v-if="drawer" class="mask" @click.self="drawer=false"><div class="drawer"><h2>我的项目</h2><button v-for="item in list" @click="open(item.id)" :class="{active:p?.id===item.id}"><FolderOpen/>{{item.name}}<i></i>{{item.busy?'制作中':''}}</button></div></div>
 <dialog ref="dialog"><form @submit.prevent="submitName"><h2>修改项目名称</h2><input autofocus v-model.trim="title" placeholder="项目名称"><div class="row"><i></i><button type="button" @click="dialog?.close()">取消</button><button class="primary" :disabled="!title">确定</button></div></form></dialog>
+<dialog ref="deleteDialog" class="delete-dialog" aria-labelledby="delete-project-title" @close="deletingProject=undefined" @cancel="sending&&$event.preventDefault()">
+ <form @submit.prevent="deleteProject">
+  <h2 id="delete-project-title">删除项目</h2>
+  <p>永久删除「{{deletingProject?.name}}」及其游戏文件、对话和存档？</p>
+  <p v-if="deleteError" class="delete-error" role="alert">{{deleteError}}</p>
+  <div class="row"><i></i><button autofocus type="button" :disabled="sending" @click="deleteDialog?.close()">取消</button><button class="danger" :disabled="sending">{{sending?'正在删除…':'删除项目'}}</button></div>
+ </form>
+</dialog>
 <button v-if="error" class="toast" @click="error=''">{{error}} <X/></button>
 </template>
 

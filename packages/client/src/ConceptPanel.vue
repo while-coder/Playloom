@@ -1,16 +1,22 @@
 <script setup lang="ts">
-import {ref} from 'vue'
+import {ref,watch} from 'vue'
 import type {Concept} from '@playloom/server/contracts'
 
 const props=defineProps<{concept:Concept,url:string,busy:boolean,status:string,editing:boolean}>()
-const emit=defineEmits<{submit:[text:string],approve:[version:string]}>()
-const choices=ref<string[]>([])
+const emit=defineEmits<{submit:[text:string,generateConcept?:boolean],approve:[version:string]}>()
+const choices=ref<string[][]>([])
 const loaded=ref(false)
 const failed=ref(false)
+watch(()=>JSON.stringify(props.concept.questions),()=>{choices.value=[]})
+function toggleChoice(index:number,option:string,multiple?:boolean){
+ const selected=choices.value[index]??[]
+ if(selected.includes(option))choices.value[index]=selected.filter(item=>item!==option)
+ else choices.value[index]=multiple?[...selected,option]:[option]
+}
 function answer(){
- const answers=props.concept.questions?.map((question,index)=>
-   question.title+' '+(choices.value[index]||'按推荐方案决定'))
- emit('submit',answers?.join('\n')||'按推荐方案生成游戏介绍与效果图')
+ const answers=props.concept.questions?.flatMap((question,index)=>
+   choices.value[index]?.length?[question.title+' '+choices.value[index].join('、')]:[])
+ emit('submit',answers?.join('\n')||'按已明确的需求生成游戏介绍与效果图',true)
 }
 </script>
 
@@ -37,13 +43,13 @@ function answer(){
     </div>
     <small v-else>本轮没有可核验的网络来源</small>
     <div v-for="(question,index) in concept.questions" :key="index" class="question">
-     <b>{{question.title}}</b>
+     <b>{{question.title}}</b><small v-if="question.multiple" class="choice-hint">可多选</small>
      <div class="row">
-      <button v-for="option in question.options" class="chip" :class="{active:choices[index]===option}"
-       :aria-pressed="choices[index]===option" @click="choices[index]=choices[index]===option?'':option">{{option}}</button>
+      <button v-for="option in question.options" :key="option" class="chip" :class="{active:choices[index]?.includes(option)}"
+       :aria-pressed="choices[index]?.includes(option)??false" @click="toggleChoice(index,option,question.multiple)">{{option}}</button>
      </div>
     </div>
-    <p>未选项由系统决定。可在对话框补充要求，一并提交。</p>
+    <p>可以在对话中追问或补充要求。方向确定后，点击下方按钮生成方案，未明确的细节由系统决定。</p>
     <button class="primary" @click="answer">生成介绍和效果图</button>
    </template>
    <template v-else-if="concept.proposal && concept.version">
@@ -67,9 +73,10 @@ function answer(){
 
 <style scoped>
 .concept{width:100%;height:100%;overflow:auto;overflow-wrap:anywhere}
-.content{max-width:840px;background:#191a20;border:1px solid var(--line);border-radius:18px;padding:clamp(14px,3vw,36px);margin:auto}
+.content{max-width:840px;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:clamp(14px,3vw,36px);margin:auto}
 .steps{color:var(--soft);gap:16px;font-size:13px;margin-bottom:22px}
 .question{margin-top:20px}
+.choice-hint{margin-left:8px;color:var(--soft)}
 .question .row{margin-top:10px}
 .chip.active{border-color:var(--accent)}
 p{white-space:pre-wrap}

@@ -13,6 +13,7 @@ export interface ToolActivity {
  state:'执行中'|'完成'|'失败'|'已停止'|'中断'
 }
 export interface ChatMessage {
+ files?:string[]
  user?:boolean
  text:string
  images?:string[]
@@ -37,7 +38,7 @@ export interface Concept {
  phase:'research'|'questions'|'review'|'approved'
  research?:string
  sources?:string[]
- questions?:{title:string,options:string[]}[]
+ questions?:{title:string,options:string[],multiple?:boolean}[]
  proposal?:{engine:string,reason:string,introduction:string,assets:string,visual:string}
  version?:string
 }

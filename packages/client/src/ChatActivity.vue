@@ -35,20 +35,20 @@ const completed=computed(()=>props.message.plan?.filter(step=>step.startsWith('â
 </template>
 
 <style scoped>
-.activity{margin:0 0 18px;padding:0;border:1px solid #34353f;border-radius:12px;background:#202127;color:var(--soft);font-size:12px;max-height:none;overflow-wrap:anywhere}
+.activity{margin:0 0 18px;padding:0;border:1px solid var(--strong-line);border-radius:12px;background:var(--surface);color:var(--soft);font-size:12px;max-height:none;overflow-wrap:anywhere}
 summary{display:flex;align-items:center;gap:7px;padding:10px;white-space:nowrap}
 summary::-webkit-details-marker{display:none}
-summary:hover,.row{color:#dedeea}
-.title{flex:1;min-width:0;color:#dedeea}
+summary:hover,.row{color:var(--muted)}
+.title{flex:1;min-width:0;color:var(--text)}
 .title,.preview{overflow:hidden;text-overflow:ellipsis}
 .preview{display:block;color:var(--soft);font-size:11px}
 svg{color:var(--accent)}
 [open] .arrow{transform:rotate(90deg)}
 .items{max-height:300px;overflow:auto}
-.item{border-top:1px solid #34353f;padding:8px 12px}
+.item{border-top:1px solid var(--strong-line);padding:8px 12px}
 code{white-space:pre-wrap}
 .plan{padding:12px;line-height:1.9}
 .plan .row{margin-bottom:6px}
-.live{color:#74dbc0}
-.failed{color:#ff9999}
+.live{color:var(--success)}
+.failed{color:var(--danger)}
 </style>
