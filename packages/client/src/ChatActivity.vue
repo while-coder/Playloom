@@ -33,6 +33,11 @@ const toolStates={
     <span class="item-content">
      <span class="tool-label">{{tool.label}}</span>
      <code v-if="tool.detail">{{tool.detail.trim()}}</code>
+     <details v-if="tool.command" class="log">
+      <summary>{{tool.output?'命令和输出':'查看命令'}}</summary>
+      <pre>{{tool.command}}</pre>
+      <pre v-if="tool.output">{{tool.output}}</pre>
+     </details>
     </span>
     <span class="state">{{tool.state}}</span>
    </li>
@@ -41,14 +46,18 @@ const toolStates={
  <div v-else-if="message.plan" class="activity plan">
   <div class="row"><ListChecks/>{{message.task}} · 执行计划<i/>{{completed}} / {{message.plan.length}}</div>
   <div v-for="(step,index) in message.plan" :key="index" :class="{live:step.startsWith('›')}">{{step}}</div>
+  <details v-if="message.planHistory?.length" class="log">
+   <summary>此前计划 · {{message.planHistory.length}} 次</summary>
+   <pre v-for="(plan,i) in message.planHistory" :key="i">{{plan.join('\n')}}</pre>
+  </details>
  </div>
 </template>
 
 <style scoped>
 .activity{margin:0 0 18px;padding:0;border:1px solid var(--strong-line);border-radius:12px;background:var(--surface);color:var(--soft);font-size:12px;max-height:none;overflow-wrap:anywhere}
 .tool-activity{overflow:hidden;border-color:var(--line)}
-summary{display:flex;align-items:center;gap:8px;padding:8px 10px;white-space:nowrap;list-style:none}
-summary::-webkit-details-marker{display:none}
+.activity>summary{display:flex;align-items:center;gap:8px;padding:8px 10px;white-space:nowrap;list-style:none}
+.activity>summary::-webkit-details-marker{display:none}
 summary:hover{background:var(--panel)}
 summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:inherit}
 .tool-icon{display:grid;place-items:center;flex:none;width:27px;height:27px;border-radius:7px;background:var(--control);color:var(--accent)}
@@ -73,4 +82,7 @@ code{min-width:0;font-size:11px;white-space:pre-wrap}
 .plan .row{margin-bottom:6px;color:var(--muted)}
 .plan svg{color:var(--accent)}
 .live{color:var(--success)}
+.log{width:100%;min-width:0;margin:3px 0 0;padding:0;border:0;border-radius:4px;background:none;max-height:none}
+.log summary{color:var(--accent)}
+.log pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);padding:8px;border-radius:6px;margin:5px 0}
 </style>

@@ -10,6 +10,8 @@ export interface ToolActivity {
  id:string
  label:string
  detail:string
+ command?:string
+ output?:string
  state:'执行中'|'完成'|'失败'|'已停止'|'中断'
 }
 export interface ChatMessage {
@@ -18,6 +20,9 @@ export interface ChatMessage {
  text:string
  images?:string[]
  task?:string
+ phase?:'final_answer'|'retry'
+ retry?:number
+ planHistory?:string[][]
  tools?:ToolActivity[]
  plan?:string[]
 }
@@ -45,6 +50,7 @@ export interface Concept {
 export type ConceptAgent='research'|'design'|'illustration'
 export type ProjectAgent=ConceptAgent|'assets'|'planner'|'integration'|'review'|'polish'
 export interface Project {
+ transcriptVersion?:number
  productionPending?:boolean
  concept?:Concept
  agentSaverIds?:Partial<Record<ProjectAgent,string>>

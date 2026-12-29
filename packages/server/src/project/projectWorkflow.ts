@@ -4,6 +4,7 @@ import {join,dirname,resolve,sep} from 'node:path'
 import type {CodexOptions,CodexThread} from '../codex/codexThread.ts'
 import type {CodexManager} from '../codex/codexManager.ts'
 import type {ChatMessage,ToolActivity,CodexRun,Session,Task,Project,Feature,ConceptAgent,ProjectAgent} from '../contracts.ts'
+import {replyText} from '../codex/transcript.ts'
 import {prepareConcept} from './concept.ts'
 import {playtest,type PlayAction} from './playtest.ts'
 import {catalog} from '../skills.ts'
@@ -165,6 +166,9 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
          plan={task:task.title,text:'执行计划'}
          p.messages.push(plan)
        }
+       if(plan.plan?.length && JSON.stringify(plan.plan)!==JSON.stringify(session.steps)){
+         (plan.planHistory??=[]).push(plan.plan)
+       }
        plan.plan=session.steps
      }
      task.steps=session.steps
@@ -198,6 +202,18 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
          tools.set(activity.id,activity)
        }
      },
+     onFinal:(id,raw)=>{
+       const text=replyText(raw)
+       if(!text)return
+       const message=commentary.get(id)
+       if(message)Object.assign(message,{text,phase:'final_answer',retry:task.retries??0})
+       else{
+         const entry:ChatMessage={text,task:task.title,phase:'final_answer',retry:task.retries??0}
+         commentary.set(id,entry)
+         p.messages.push(entry)
+       }
+       store.save(p)
+     },
      onCommentary:(id,text,completed)=>{
        const message=commentary.get(id)
        if(message)message.text=text
@@ -229,6 +245,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        }
        task.retries=(task.retries??0)+1
        task.note='上次失败：'+String(error).slice(0,300)
+       p.messages.push({task:task.title,text:task.note,phase:'retry',retry:task.retries})
        task.steps=[]
        update()
      }

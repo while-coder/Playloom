@@ -23,6 +23,7 @@ export interface TurnInput {
   options: CodexOptions
   onChange?: (session: Session) => void
   onTool?: (activity: ToolActivity) => void
+  onFinal?: (id: string, text: string) => void
   onCommentary?: (id: string, text: string, completed: boolean) => void
 }
 
@@ -228,7 +229,7 @@ export class CodexTurn {
           input: [{type: 'text', text}],
         })
       } else {
-        this.finish('Goal 未完成（' + (status ?? '目标不存在') + '）' + (session.messages.at(-1)?.text ?? '').slice(-500))
+        this.finish('Goal 未完成（' + (status ?? '目标不存在') + '）')
       }
     } else if (id === 3) {
       this.started(result.turn.id)
@@ -284,7 +285,7 @@ export class CodexTurn {
     this.record({...event, phase})
     if (phase === 'commentary' || (completed && !phase && !/^(?:[\[{]|```)/.test(message.text.trimStart()))) {
       this.input.onCommentary?.(event.id, message.text, completed)
-    }
+    } else if (completed) this.input.onFinal?.(event.id, message.text)
   }
 
   private recordSkillReads(item: {cwd?: string, commandActions?: {type: string, path?: string}[]}) {

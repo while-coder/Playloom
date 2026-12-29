@@ -25,6 +25,14 @@ type View=Project & {url:string,files:{name:string,size:number}[]}
 type ProjectSummary=Pick<Project,'id'|'name'|'busy'>
 type Progress=Pick<Project,'busy'|'status'|'steps'|'tasks'|'messages'> & {messageStart:number}
 const p=ref<View>(),list=ref<ProjectSummary[]>([])
+// A single-task result may also be the platform's closing message.
+const chatMessages=computed(()=>{
+ const messages=p.value?.messages??[]
+ return messages.filter((message,index)=>{
+   const next=messages[index+1]
+   return message.phase!=='final_answer'||!next||next.task||next.user||next.text!==message.text
+ })
+})
 const projectMenuOpen=ref(false),projectMenuToggle=ref<HTMLButtonElement>()
 const tab=ref('游戏'),filter=ref('全部'),mobile=ref(false)
 const projectItems=computed(()=>list.value.map(item=>p.value?.id===item.id?p.value:item))
@@ -334,7 +342,7 @@ onMounted(async()=>{
            if(project.messages.length!==messageStart+messages.length||
              messages.some((message,index)=>{
                const old=project.messages[messageStart+index]
-               return message.text!==old?.text || (message.tools || message.plan) &&
+               return message.text!==old?.text || message.phase!==old?.phase || (message.tools || message.plan) &&
                  JSON.stringify(message)!==JSON.stringify(old)
              })){
              project.messages.splice(messageStart,project.messages.length-messageStart,...messages)
@@ -391,10 +399,12 @@ onMounted(async()=>{
     <button v-if="has('game-design.md')" class="card" @click="edit('game-design.md')"><FileText/>游戏设计文档<i></i>↗</button>
     <button v-if="!has('editor.html') && has('config.json')" class="card" @click="edit('config.json')"><Code2/>玩法参数<i></i>↗</button>
    </article>
-   <template v-for="(m,index) in p.messages" :key="index">
+   <template v-for="(m,index) in chatMessages" :key="index">
    <ChatActivity v-if="m.tools || m.plan" :message="m"/>
    <article v-else :class="{user:m.user}">
-    <em v-if="!m.user"><Spool/> {{m.task?'Codex · '+m.task:'Playloom'}}</em>
+    <em v-if="!m.user"><Spool/> {{m.task?'Codex · '+m.task:'Playloom'}}
+     <small v-if="m.phase" class="phase">{{m.retry?'重试 '+m.retry:''}}{{m.phase==='final_answer'?' 回复':''}}</small>
+    </em>
     <a v-for="file in m.files" :key="file" :href="'/api/'+p.id+'/attachment/'+pathUrl(file)" :download="file.split('/').at(-1)?.slice(37)"><Paperclip/>{{file.split('/').at(-1)?.slice(37)}}</a>
     <img v-for="im in m.images" :src="p.url+pathUrl(im)">{{m.text}}
    </article>

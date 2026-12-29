@@ -3,6 +3,7 @@ import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync
 import {dirname, join, resolve} from 'node:path'
 import {zipSync} from 'fflate'
 import log4js from 'log4js'
+import {restoreReplies} from '../codex/transcript.ts'
 import {CodexManager} from '../codex/codexManager.ts'
 import type {Project} from '../contracts.ts'
 import {listFiles, localFile} from '../files.ts'
@@ -25,6 +26,15 @@ export class ManagedProject {
     if (!lstatSync(store.metadataFolder).isDirectory()) throw Error('项目元数据目录不可访问')
     this.codex = new CodexManager(join(store.metadataFolder, 'savers'), store.gameFolder)
     if (!state.saverIds) migrateSavers(state, store, this.codex)
+    if (!state.transcriptVersion) {
+      const runs = state.saverIds.flatMap(id => {
+        try { return this.codex.read(id)?.runs ?? [] }
+        catch { logger.warn('无法读取旧对话', id); return [] }
+      })
+      restoreReplies(state, runs)
+      state.transcriptVersion = 1
+      if (!state.busy && runs.length) store.save(state)
+    }
     if (!state.busy) return
 
     for (const task of state.tasks ?? []) {
@@ -187,7 +197,7 @@ export class ProjectManager {
     const store = new ProjectStore(join(this.root, id))
     mkdirSync(store.folder)
     mkdirSync(store.gameFolder)
-    const state: Project = {id, name, concept:{phase:"research"}, saverIds: [], messages: [], busy: false, status: '', steps: [], revision: 0}
+    const state: Project = {id, name, transcriptVersion:1, concept:{phase:"research"}, saverIds: [], messages: [], busy: false, status: '', steps: [], revision: 0}
     store.save(state)
     this.projects.set(id, new ManagedProject(state, store))
     return state

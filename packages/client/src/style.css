@@ -137,3 +137,4 @@ footer select{max-width:45%;font-size:12px;padding:6px}
 .first-chat button{overflow-wrap:anywhere;max-width:100%}
 @media(max-width:760px){.first-chat{max-width:100%;padding:15px}.welcome{padding-top:15vh}.welcome h1{margin-bottom:7vh}}
 .mask{z-index:5}.usage{font-size:12px;color:var(--accent);padding:6px 0}
+.phase{flex:none;color:var(--accent);font-size:11px}
