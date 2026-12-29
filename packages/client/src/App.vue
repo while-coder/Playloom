@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import {ref,computed,nextTick,onMounted,getCurrentInstance} from 'vue'
-import {Spool,Layers,Plus,ArrowUp,Square,Paperclip,ChevronDown,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
+import {Spool,Layers,Plus,ArrowUp,Square,Paperclip,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
 import type {Project,Task,Feature} from '@playloom/server/contracts'
 import {inspire,polish} from './inspiration'
-import {Lightbulb,Play,Undo2} from 'lucide-vue-next'
+import {Lightbulb,Undo2} from 'lucide-vue-next'
 import {gameTitle} from './gameTitle'
 import ModelPicker from './ModelPicker.vue'
 import PendingFiles from './PendingFiles.vue'
+import TaskProgress from './TaskProgress.vue'
 import ChatActivity from './ChatActivity.vue'
 import ConceptPanel from './ConceptPanel.vue'
 import Skills from './Skills.vue'
@@ -72,6 +73,15 @@ async function showPanel(page:string){
    const history=await api(id+'/history')
    if(current===id){archive.value=history.tasks;notes.value=history.memory}
  }
+}
+const taskId=ref('')
+const displayedTasks=computed(()=>panel.value==='任务详情'
+ ? p.value?.tasks?.filter(task=>task.id===taskId.value)??[]
+ : archive.value)
+const feature=computed(()=>p.value?.features?.find(f=>f.id===pin.value))
+function showTask(id:string){
+ taskId.value=id
+ panel.value='任务详情'
 }
 function assetsFor(feature:Feature){
  assetOwner.value=feature.id;filter.value='全部';panel.value='';tab.value='资源'
@@ -371,7 +381,7 @@ onMounted(async()=>{
 <main v-if="p" :class="{'resizing-conversation':conversationResize}"
  :style="conversationWidth===undefined?undefined:{'--conversation-width':conversationWidth+'px'}">
  <aside>
-  <div class="bar"><Sparkles class="accent"/>创作对话<i></i><button @click="showPanel('功能')"><Layers/>功能与记忆</button></div>
+  <div class="bar"><Sparkles class="accent"/>创作对话<i></i><button @click="showPanel('制作记录')"><Layers/>项目详情</button></div>
   <section ref="chat">
    <article v-if="!p.messages.length">
     <em><Spool/> Playloom</em>
@@ -389,26 +399,23 @@ onMounted(async()=>{
     <img v-for="im in m.images" :src="p.url+pathUrl(im)">{{m.text}}
    </article>
    </template>
-   <div v-if="p.busy" class="chat-progress">
-    <div v-for="task in p.tasks?.filter(t=>t.state==='执行中')" :key="task.id">
-     <span class="pulse"/> {{task.title}} · <span v-if="task.retries">重试 {{task.retries}}/2 · </span>{{task.status}}
-     <div v-for="step in task.steps.filter(s=>s.startsWith('›'))">{{step}}</div>
-    </div>
-   </div>
    <button v-if="has('editor.html')" class="card" @click="customEditor"><Gamepad2/>游戏专用编辑器<i></i>↗</button>
   </section>
-  <div v-if="p.status" class="progress-actions">
-   <button class="progress" @click="showPanel('当前任务')"><span v-if="p.busy" class="pulse"></span>{{p.status}}<i></i>{{p.tasks?.filter(t=>t.state==='完成').length}} / {{p.tasks?.length}} <ChevronDown/></button>
-   <button v-if="canResume" class="primary" :disabled="sending" @click="resumeProduction"><Play/>继续制作</button>
-  </div>
+  <TaskProgress v-if="p.tasks?.length||p.status||canResume" :key="p.id" :tasks="p.tasks??[]" :status="p.status"
+   :busy="!!p.busy" :can-resume="!!canResume" :sending="sending" @details="showTask" @resume="resumeProduction"/>
   <footer>
+   <div v-if="feature" class="row feature-actions">
+    <details><summary>{{feature.name}}</summary>{{feature.summary||'暂无摘要'}}<small v-if="feature.saverId">存档 {{feature.saverId}}</small></details>
+    <button v-if="has('features/'+feature.id+'/design.md')" @click="edit('features/'+feature.id+'/design.md')">设计文档</button>
+    <button @click="assetsFor(feature)">查看资源</button>
+   </div>
    <PendingFiles :items="pending" :disabled="sending" @remove="removePending"/>
    <textarea @paste="paste" :disabled="sending" v-model="draft"  :placeholder="p.concept?.phase==='review'?'描述修改意见，发送后重新生成方案…':p.concept?.phase==='questions'?'追问选项、回复偏好或补充要求…':'描述游戏，或告诉我怎么改…'" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
    <div class="row"><input hidden multiple ref="upload" type="file" @change="attach">
     <button title="添加素材" :disabled="p.busy||sending" @click="upload?.click()"><Paperclip/></button>
     <ModelPicker v-model="model" :models="models" :error="modelError" :disabled="sending||!!p?.busy" @retry="loadModels"/>
     <select v-model="pin" title="指定本轮维护的功能" :disabled="p.busy||sending"><option value="">自动识别</option><option v-for="f in p.features" :value="f.id">{{f.name}}</option></select>
-    <button title="功能与记忆" @click="showPanel('功能')"><Layers/></button><i></i>
+    <button class="mobile-details" title="项目详情" aria-label="项目详情" @click="showPanel('制作记录')"><Layers/></button><i></i>
     <button v-if="p.busy" class="primary" @click="sync('/stop',{})"><Square/>停止</button>
     <button v-else class="primary round" title="发送" :disabled="!canSend" @click="send()"><ArrowUp/></button>
    </div>
@@ -471,21 +478,16 @@ onMounted(async()=>{
 </div>
 </div>
 <div v-if="panel&&p" class="mask" @click.self="panel=''"><div class="drawer worklog">
- <div class="row"><h2>{{p.name}}</h2><i></i><button @click="panel=''"><X/></button></div>
- <div class="row"><button v-for="page in ['功能','当前任务','制作记录','项目记忆']" :class="{active:panel===page}" @click="showPanel(page)">{{page}}</button></div>
- <template v-if="panel==='功能'">
-  <p v-if="!p.features?.length">首次制作时自动建立功能线程。之后可以在聊天框指定要继续维护的功能。</p>
-  <section v-for="f in p.features" :key="f.id">
-   <b>{{f.name}}</b><p>{{f.summary}}</p><small>{{f.saverId?'存档 '+f.saverId:'暂无存档'}}</small>
-   <div class="row"><button @click="pin=f.id;panel=''">继续维护</button>
-    <button v-if="has('features/'+f.id+'/design.md')" @click="panel='';edit('features/'+f.id+'/design.md')">设计文档</button>
-    <button @click="assetsFor(f)">查看资源</button></div>
-  </section>
+ <div class="row"><h2>{{panel==='任务详情'?panel:p.name}}</h2><i></i><button aria-label="关闭" @click="panel=''"><X/></button></div>
+ <div v-if="panel!=='任务详情'" class="row log-tabs">
+  <button v-for="page in ['制作记录','项目记忆']" :aria-pressed="panel===page" @click="showPanel(page)">{{page}}</button>
+ </div>
+ <template v-if="panel==='项目记忆'">
+  <p>AI 会在制作过程中整理这款游戏的规则和重要决定，供后续开发参考。</p>
+  <section v-for="(label,key) in labels"><b>{{label}}</b><p>{{notes[key]||'暂无记录'}}</p></section>
  </template>
- <template v-else-if="panel==='项目记忆'"><section v-for="(label,key) in labels"><b>{{label}}</b><p>{{notes[key]||'暂无记录'}}</p></section></template>
  <template v-else>
-  <button v-if="panel==='当前任务'&&canResume" class="primary" :disabled="sending" @click="resumeProduction"><Play/>继续制作</button>
-  <section v-for="task in panel==='当前任务'?p.tasks:archive" :key="task.id">
+  <section v-for="task in displayedTasks" :key="task.id">
    <small>{{new Date(Number(task.id.split('-')[0])).toLocaleString()}} · {{task.feature||'项目'}} · {{task.state}}<span v-if="task.retries"> · 重试 {{task.retries}}/2</span></small>
    <h3>{{task.title}}</h3>
    <small v-if="task.goal">Goal · {{task.goal}}</small>
@@ -493,6 +495,8 @@ onMounted(async()=>{
    <div class="row" v-if="task.screenshots?.length">
     <a v-for="name in task.screenshots" :key="name" :href="'/api/'+p.id+'/reviews/'+task.id+'/'+name" target="_blank" rel="noopener">{{name==='opening.png'?'开场截图':'操作后截图'}} ↗</a>
    </div>
+   <details v-if="task.available||task.steps.length||task.note||task.saverId">
+   <summary>执行详情</summary>
    <div v-if="task.available" class="usage">
     <small>可用 Skill {{task.available.length}} 个</small>
     <div v-if="task.reads?.length">CLI 读取记录 · {{task.reads.join('、')}}</div>
@@ -500,8 +504,9 @@ onMounted(async()=>{
    </div>
    <div v-for="s in task.steps">{{s}}</div><p v-if="task.note">{{task.note}}</p>
    <small v-if="task.saverId">存档 {{task.saverId}}</small>
+   </details>
   </section>
-  <p v-if="!(panel==='当前任务'?p.tasks:archive)?.length">暂无任务</p>
+  <p v-if="!displayedTasks.length">暂无任务</p>
  </template>
 </div></div>
 <dialog ref="dialog"><form @submit.prevent="submitName"><h2>修改项目名称</h2><input autofocus v-model.trim="title" placeholder="项目名称"><div class="row"><i></i><button type="button" @click="dialog?.close()">取消</button><button class="primary" :disabled="!title">确定</button></div></form></dialog>

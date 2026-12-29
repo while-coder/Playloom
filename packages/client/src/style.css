@@ -113,11 +113,18 @@ main{grid-template-columns:100%;grid-template-rows:54% 46%}.workspace{grid-row:1
 header{padding:0 5px;gap:0}strong{font-size:0;padding-right:0;border:0}header button,header a.primary,nav button,.bar button{padding:6px;font-size:12px;gap:3px}
 .stage{padding:6px}footer{padding:5px;margin:5px}footer textarea{height:44px}section{padding:12px}nav{gap:0}.bar{gap:0}
 }
-.progress-actions{display:flex;gap:8px;margin:0 16px 10px}
-.progress-actions .primary{flex:none}
-.progress{flex:1;background:var(--selected);color:var(--selected-text);text-align:left}
 footer select{max-width:45%;font-size:12px;padding:6px}
-.worklog{width:min(540px,100vw);overflow-wrap:anywhere}
+@media(min-width:861px){.mobile-details{display:none}}
+.feature-actions details{margin:0;flex:1;min-width:0;border:none;padding:4px;max-height:100px}
+.feature-actions summary{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.feature-actions small{display:block}
+.feature-actions button{padding:4px;font-size:12px}
+.worklog{width:min(400px,100vw);overflow-wrap:anywhere;font-size:13px;padding:16px}
+.worklog h2{font-size:16px}
+.worklog h3{font-size:14px}
+.worklog details{margin:8px 0 0;padding:0;border:none;border-radius:0;max-height:none;color:var(--soft)}
+.worklog .log-tabs button{border-radius:0;border-bottom:2px solid transparent}
+.worklog .log-tabs button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
 .worklog button{width:auto;margin:0}
 .worklog>.row{margin-bottom:18px}
 .worklog section{padding:16px 0;border-top:1px solid var(--line);white-space:pre-wrap}
@@ -130,4 +137,3 @@ footer select{max-width:45%;font-size:12px;padding:6px}
 .first-chat button{overflow-wrap:anywhere;max-width:100%}
 @media(max-width:760px){.first-chat{max-width:100%;padding:15px}.welcome{padding-top:15vh}.welcome h1{margin-bottom:7vh}}
 .mask{z-index:5}.usage{font-size:12px;color:var(--accent);padding:6px 0}
-.chat-progress{color:var(--soft);font-size:13px;overflow-wrap:anywhere;line-height:2}

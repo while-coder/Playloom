@@ -1,6 +1,7 @@
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process'
 import {join, resolve} from 'node:path'
 import {createInterface} from 'node:readline'
+import {codexEnv} from './command.ts'
 import {toolActivity} from './activity.ts'
 import type {ToolActivity, CodexMessage, Session, SkillInfo} from '../contracts.ts'
 import type {CodexEvent} from './conversationSaver.ts'
@@ -60,7 +61,7 @@ export class CodexTurn {
     this.session = {thread, busy: true, messages: [], steps: [], status: '连接中', revision: 0}
     this.skills = input.options.skills ?? []
     this.child = spawn('codex', ['app-server', '--listen', 'stdio://',
-      ...(input.options.search ? ['-c', 'web_search="live"'] : [])], {cwd: input.cwd, windowsHide: true})
+      ...(input.options.search ? ['-c', 'web_search="live"'] : [])], {cwd: input.cwd, env: codexEnv(), windowsHide: true})
     const child = this.child
     let stderr = ''
 
