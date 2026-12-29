@@ -8,6 +8,7 @@ import {CodexManager} from '../codex/codexManager.ts'
 import type {Project} from '../contracts.ts'
 import {listFiles, localFile} from '../files.ts'
 import {migrateSavers} from '../migrateSavers.ts'
+import {goalBudget} from './goalBudget.ts'
 import {ProjectStore} from './projectStore.ts'
 import {startWorkflow} from './projectWorkflow.ts'
 
@@ -180,6 +181,10 @@ export class ProjectManager {
       if (!state) continue
       this.projects.set(state.id, new ManagedProject(state, store))
     }
+  }
+
+  goalBudget(value?:unknown) {
+    return goalBudget(this.root,value)
   }
 
   get(id: string) {

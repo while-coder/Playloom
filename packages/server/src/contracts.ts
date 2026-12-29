@@ -27,6 +27,7 @@ export interface ChatMessage {
  plan?:string[]
 }
 export interface Session {
+ goalStop?:string
  searched?:boolean
  reads?:string[]
  thread?:string

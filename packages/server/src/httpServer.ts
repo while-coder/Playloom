@@ -106,6 +106,11 @@ export class PlayloomServer {
       return
     }
     const data = post && action !== 'upload' ? JSON.parse((await body(req)).toString()) : {}
+    if (id === 'goal-budget' && action === undefined) {
+      if (post && data.tokenBudget===undefined) throw Error('缺少 Goal 预算')
+      res.end(JSON.stringify({tokenBudget:this.projects.goalBudget(data.tokenBudget)}))
+      return
+    }
     if (id === 'skills' || action === 'skills') {
       const folder = id === 'skills' ? undefined : this.projects.get(id).store.folder
       if (post) configure(data.name, data.enabled, folder)

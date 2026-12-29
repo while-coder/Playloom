@@ -62,7 +62,10 @@ test('production resumes failed parallel work without rerunning successful peers
         if(calls.length===1)return success({tasks:[]})
         return success({tasks:[assignment('left'),assignment('right')]})
       }
-      if(title==='right')throw Error('offline')
+      if(title==='right'){
+        writeFileSync(join(cwd,'right.js'),'partial')
+        throw Error('offline')
+      }
       writeFileSync(join(cwd,'left.js'),'left')
       return success({reply:'done',summary:'left finished'})
     },
@@ -85,6 +88,7 @@ test('production resumes failed parallel work without rerunning successful peers
         assert.match(prompt,/left finished/)
         return new Promise(resolve=>{interrupt=()=>resolve({status:'已停止',steps:[]})})
       }
+      assert.equal(readFileSync(join(cwd,'right.js'),'utf8'),'partial')
       writeFileSync(join(cwd,'right.js'),'right')
       return success({reply:'done',summary:'right finished'})
     },
@@ -97,6 +101,7 @@ test('production resumes failed parallel work without rerunning successful peers
   assert.equal(resumed.state.status,'已停止')
   assert.deepEqual(calls,['right','集成与验证'])
   assert.equal(resumed.readFile('left.js'),'left')
+  assert.deepEqual(resumed.history().tasks.filter(t=>t.title==='right').map(t=>t.state).sort(),['失败','完成'].sort())
   assert.equal(resumed.readFile('right.js'),'right')
 })
 
@@ -145,23 +150,26 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
     }
   }
   if (method==='thread/goal/set') {
+    if(params.tokenBudget!==(params.objective==='limited'?12345:null))throw Error('wrong budget')
     goal=params
     send({id,result:{goal}})
     send({method:'turn/completed',params:{turn:{id:'work',status:'completed'}}})
     return
   }
   if (method==='thread/goal/get') {
+    if(goal.objective==='limited')return send({id,result:{goal:{status:'budgetLimited'}}})
     if(goal.objective==='blocked')return send({id,result:{goal:{status:'blocked'}}})
     if(!continued){
       continued=true
       send({id,result:{goal:{status:'active'}}})
       send({method:'turn/started',params:{turn:{id:'continue'}}})
+      send({method:'item/completed',params:{item:{type:'agentMessage',id:'final',phase:'final_answer',text:'已完成实际开发'}}})
       send({method:'turn/completed',params:{turn:{id:'continue',status:'completed'}}})
     }else send({id,result:{goal:{status:'complete'}}})
     return
   }
   if (id===3) {
-    if(params.input[0].text.includes('原生 Goal')||params.input[0].text==='blocked'){
+    if(params.input[0].text.includes('原生 Goal')||['blocked','limited'].includes(params.input[0].text)){
       send({id,result:{turn:{id:'work'}}})
       return
     }
@@ -172,6 +180,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
       return
     }
     const schema = params.outputSchema?.properties
+    if(goal&&!schema)throw Error('unexpected extra report')
     const plan = schema?.tasks
     if (schema?.questions && process.argv.includes('web_search="live"')) {
       const item={type:'commandExecution',id:'cmd',command:'node check.js --token=private'}
@@ -220,13 +229,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
       value.issues=value.passed?[]:[{category:'美术',evidence:'轮廓相同',fix:'调整造型'}]
     }
     send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:params.input[0].text.includes('rotate')?85:20},modelContextWindow:100}}})
-    send({method:'item/completed',params:{item:{type:'agentMessage',id:'message',text:JSON.stringify(value)}}})
+    send({method:'item/completed',params:{item:{type:'agentMessage',id:'message',text:schema?JSON.stringify(value):'已完成修改'}}})
     send({method:'turn/completed',params:{turn:{status:'completed'}}})
   }
 })
 `, {mode: 0o755})
   const blocked=await codex.create().send({kind:'feature',title:'blocked',taskId:'blocked',cwd:root,prompt:'blocked',images:[],options:{goal:'blocked'}})
+  assert.equal(blocked.goalStop,'blocked')
   assert.match(blocked.status,/blocked/)
+  const limited=await codex.create().send({kind:'feature',title:'limited',taskId:'limited',cwd:root,prompt:'limited',images:[],options:{goal:'limited',tokenBudget:12345}})
+  assert.equal(limited.goalStop,'budgetLimited')
   const guided = codex.create()
   await assert.rejects(guided.steer('idle'), /没有正在执行/)
   const work = guided.send('steer-test')
@@ -354,6 +366,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(first.state.productionPending,false)
   assert.equal(first.conversations(agents.review).runs.length,2)
   assert.equal(first.conversations(agents.polish).runs.length,1)
+  assert.equal(first.state.tasks[2].reply,'已完成实际开发')
   assert.equal(first.state.tasks[1].goal,undefined)
   assert.equal(first.state.tasks.filter(t=>t.goal).length,4)
   assert.throws(()=>first.resume(),/没有待继续/)
@@ -378,6 +391,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   renameSync(first.store.folder, join(games, 'moved'))
   const moved = new ProjectManager(games).get(id)
   await chat(moved, 'rotate')
+  assert.equal(moved.state.messages.at(-1).text,'已完成修改')
   await chat(moved, 'again')
   const {runs} = moved.conversations(feature.saverId)
   assert.equal(runs.length, 3)

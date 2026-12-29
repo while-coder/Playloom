@@ -9,6 +9,7 @@ import type {CodexEvent} from './conversationSaver.ts'
 export interface CodexOptions {
   model?: string
   goal?: string
+  tokenBudget?: number | null
   skills?: SkillInfo[]
   readonly?: boolean
   search?: boolean
@@ -45,6 +46,7 @@ export class CodexTurn {
   private readonly phases = new Map<string, CodexMessage['phase']>()
   private turn = ''
   private nextRequestId = 8
+  private hasFinal = false
   private goalPhase: 'start' | 'working' | 'report' = 'start'
   private continuationTimer?: NodeJS.Timeout
   private readonly steers = new Map<number, {
@@ -102,11 +104,12 @@ export class CodexTurn {
     if (this.turn || this.stopping) return
     clearTimeout(this.continuationTimer)
     this.turn = turnId
+    this.hasFinal = false
     if (this.input.options.goal && this.goalPhase === 'start') {
       this.goalPhase = 'working'
       this.request(6, 'thread/goal/set', {
         threadId: this.session.thread, objective: this.input.options.goal, status: 'active',
-        origin: 'automatic', tokenBudget: 100000,
+        origin: 'automatic', tokenBudget: this.input.options.tokenBudget ?? null,
       })
     }
     for (const [id, pending] of this.steers) this.sendSteer(id, pending.text)
@@ -221,14 +224,21 @@ export class CodexTurn {
         // App Server schedules the next turn while a goal is active.
         if (!this.turn) this.continuationTimer = setTimeout(() => this.finish('Goal 未自动续执行，请重试'), 30000)
       } else if (status === 'complete') {
+        if (!this.input.options.schema && this.hasFinal) {
+          this.finish('已完成')
+          return
+        }
         this.goalPhase = 'report'
-        const text = '仅汇报刚才目标的实际结果，按指定 schema 输出，不执行新工作。'
+        const text = this.input.options.schema
+          ? '仅按指定结构返回刚才的中文结果 reply 和实机回放操作 actions，不执行新工作。'
+          : '用中文简述实际交付、验证结果和遗留问题，不执行新工作。'
         this.record({type: 'steer', text})
         this.request(3, 'turn/start', {
           threadId: session.thread, cwd: this.input.cwd, model: this.input.options.model, outputSchema: this.input.options.schema,
           input: [{type: 'text', text}],
         })
       } else {
+        session.goalStop = status
         this.finish('Goal 未完成（' + (status ?? '目标不存在') + '）')
       }
     } else if (id === 3) {
@@ -282,6 +292,7 @@ export class CodexTurn {
     }
     const completed = event.type === 'message'
     message.text = completed ? event.text : message.text + event.text
+    if (completed && phase !== 'commentary' && message.text.trim()) this.hasFinal = true
     this.record({...event, phase})
     if (phase === 'commentary' || (completed && !phase && !/^(?:[\[{]|```)/.test(message.text.trimStart()))) {
       this.input.onCommentary?.(event.id, message.text, completed)

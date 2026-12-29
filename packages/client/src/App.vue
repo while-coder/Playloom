@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref,computed,nextTick,onMounted,getCurrentInstance} from 'vue'
-import {Spool,Layers,Plus,ArrowUp,Square,Paperclip,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
+import {Settings,Spool,Layers,Plus,ArrowUp,Square,Paperclip,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
 import type {Project,Task,Feature} from '@playloom/server/contracts'
 import {inspire,polish} from './inspiration'
 import {Lightbulb,Undo2} from 'lucide-vue-next'
@@ -144,6 +144,28 @@ async function api(path='',data?:unknown){
  const res=await fetch('/api/'+path,options)
  if(!res.ok)throw Error(await res.text())
  return res.json()
+}
+const settingsDialog=ref<HTMLDialogElement>()
+const budget=ref(''),budgetError=ref(''),savingBudget=ref(false)
+async function openSettings(){
+ const {tokenBudget}=await api('goal-budget')
+ budget.value=tokenBudget?.toString()??''
+ budgetError.value=''
+ settingsDialog.value?.showModal()
+}
+async function saveSettings(){
+ if(savingBudget.value)return
+ const raw=budget.value.trim()
+ if(raw && (!/^[1-9]\d*$/.test(raw)||!Number.isSafeInteger(Number(raw)))){
+   budgetError.value='请输入有效的正整数，留空表示不限。'
+   return
+ }
+ savingBudget.value=true
+ try{
+   await api('goal-budget',{tokenBudget:raw?Number(raw):null})
+   settingsDialog.value?.close()
+ }catch(e){budgetError.value=String(e)}
+ finally{savingBudget.value=false}
 }
 function report(e:unknown){error.value=String(e)}
 getCurrentInstance()!.appContext.config.errorHandler=report
@@ -365,6 +387,7 @@ onMounted(async()=>{
  <strong><Spool :size="26"/> Playloom</strong>
  <button v-if="p" class="project-title" :title="p.name+' · 重命名'" :aria-label="'重命名 '+p.name" @click="nameDialog()"><span>{{p.name}}</span><Pencil/></button>
  <i></i><button title="切换亮色或暗色" aria-label="切换亮色或暗色" @click="toggleTheme"><SunMoon/></button>
+ <button title="设置" aria-label="设置" @click="openSettings"><Settings/></button>
  <button title="Skill 管理" @click="skillsOpen=true"><Sparkles/>Skills</button>
  <button :disabled="sending" @click="startNewGame"><Plus/>新建游戏</button>
  <a v-if="p&&has('index.html')" class="primary" :href="'/api/'+p.id+'/zip'"><Download/>导出游戏</a>
@@ -519,6 +542,19 @@ onMounted(async()=>{
   <p v-if="!displayedTasks.length">暂无任务</p>
  </template>
 </div></div>
+<dialog ref="settingsDialog" class="budget-dialog" aria-labelledby="settings-title">
+ <form @submit.prevent="saveSettings">
+  <h2 id="settings-title">设置</h2>
+  <label for="goal-budget">每个 Goal 的 Token 上限</label>
+  <input id="goal-budget" v-model="budget" inputmode="numeric" placeholder="不限（默认）" aria-describedby="budget-hint" @input="budgetError=''">
+  <small id="budget-hint">适用于所有项目新启动的 Goal。留空时 Playloom 不设上限，仍受账户额度限制。达到上限后暂停，可调整预算再继续制作。</small>
+  <p v-if="budgetError" role="alert" class="delete-error">{{budgetError}}</p>
+  <div class="row"><button type="button" :disabled="savingBudget" @click="budget='';budgetError=''">恢复默认</button><i></i>
+   <button type="button" :disabled="savingBudget" @click="settingsDialog?.close()">取消</button>
+   <button class="primary" :disabled="savingBudget">保存</button>
+  </div>
+ </form>
+</dialog>
 <dialog ref="dialog"><form @submit.prevent="submitName"><h2>修改项目名称</h2><input autofocus v-model.trim="title" placeholder="项目名称"><div class="row"><i></i><button type="button" @click="dialog?.close()">取消</button><button class="primary" :disabled="!title">确定</button></div></form></dialog>
 <dialog ref="deleteDialog" class="delete-dialog" aria-labelledby="delete-project-title" @close="deletingProject=undefined" @cancel="sending&&$event.preventDefault()">
  <form @submit.prevent="deleteProject">

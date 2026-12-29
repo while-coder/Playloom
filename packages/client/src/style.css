@@ -138,3 +138,10 @@ footer select{max-width:45%;font-size:12px;padding:6px}
 @media(max-width:760px){.first-chat{max-width:100%;padding:15px}.welcome{padding-top:15vh}.welcome h1{margin-bottom:7vh}}
 .mask{z-index:5}.usage{font-size:12px;color:var(--accent);padding:6px 0}
 .phase{flex:none;color:var(--accent);font-size:11px}
+
+.budget-dialog label{display:block;margin-top:18px;font-weight:600}
+.budget-dialog input{margin:8px 0}
+.budget-dialog input:focus{outline:2px solid var(--accent)}
+.budget-dialog small{display:block;line-height:1.7}
+.budget-dialog .row{margin-top:22px}
+@media(max-width:520px){header .project-title{flex:1;min-width:0}header button,header a.primary{white-space:nowrap;padding:5px}}
