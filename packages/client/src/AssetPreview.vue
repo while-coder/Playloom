@@ -7,8 +7,7 @@ const dialog=ref<HTMLDialogElement>()
 const file=ref<{name:string,url:string,kind:string,editable:boolean}>()
 const content=ref(''),html=ref(''),status=ref(''),zoom=ref(false)
 
-async function open(name:string,url:string,kind:string,editable:boolean,event:MouseEvent){
- (event.currentTarget as HTMLElement).parentElement?.querySelector('audio')?.pause()
+async function open(name:string,url:string,kind:string,editable:boolean){
  file.value={name,url,kind,editable}
  const current=file.value
  content.value=html.value=status.value=''
@@ -53,13 +52,16 @@ defineExpose({open})
 </script>
 
 <template>
- <dialog ref="dialog" class="preview" aria-labelledby="asset-name" @close="file=undefined" @click.self="dialog?.close()">
+ <dialog ref="dialog" class="preview" :class="{compact:file?.kind==='音频'}" aria-labelledby="asset-name" @close="file=undefined" @click.self="dialog?.close()">
   <template v-if="file">
    <div class="toolbar">
-    <span id="asset-name" :title="file.name">{{file.name}}</span>
+    <div id="asset-name" :title="file.name">
+     <b>{{file.kind}}预览</b>
+     <span>{{file.name}}</span>
+    </div>
     <button v-if="file.editable" @click="$emit('edit',file.name);dialog?.close()"><Pencil/>编辑</button>
     <a :href="file.url" target="_blank" rel="noreferrer" aria-label="打开原文件" title="打开原文件"><ExternalLink/></a>
-    <button aria-label="关闭预览" @click="dialog?.close()"><X/></button>
+    <button autofocus aria-label="关闭预览" @click="dialog?.close()"><X/></button>
    </div>
    <div class="body">
     <div v-if="status" class="center">{{status}}</div>
@@ -78,10 +80,13 @@ defineExpose({open})
 </template>
 
 <style scoped>
-.preview{width:min(1100px,94vw);height:85dvh;padding:0;overflow:hidden}
+.preview{width:min(1100px,92vw);height:84dvh;margin:auto;padding:0;overflow:hidden;box-shadow:0 24px 80px #0004}
+.preview.compact{width:min(540px,92vw);height:min(210px,84dvh)}
+.preview::backdrop{background:rgba(10,18,36,.55);backdrop-filter:blur(3px)}
 .preview[open]{display:flex;flex-direction:column}
 .toolbar{display:flex;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
-.toolbar span{flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:600}
+#asset-name{flex:1;min-width:0}
+.toolbar span{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:12px;color:var(--soft)}
 .body{flex:1;overflow:auto;min-height:0}
 .center{height:100%;display:flex;background:var(--panel);color:var(--soft);overflow:auto;align-items:safe center;justify-content:safe center}
 .center img{max-width:100%;max-height:100%;cursor:zoom-in}

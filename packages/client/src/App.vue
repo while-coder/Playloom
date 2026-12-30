@@ -3,7 +3,7 @@ import {ref,computed,nextTick,onMounted,getCurrentInstance} from 'vue'
 import {Settings,Spool,Layers,Plus,ArrowUp,Square,Paperclip,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
 import type {Project,Task,Feature,ProductionLimits} from '@playloom/server/contracts'
 import {inspire,polish} from './inspiration'
-import {Lightbulb,Undo2} from 'lucide-vue-next'
+import {Lightbulb,Undo2,AudioLines} from 'lucide-vue-next'
 import {gameTitle} from './gameTitle'
 import ModelPicker from './ModelPicker.vue'
 import PendingFiles from './PendingFiles.vue'
@@ -485,13 +485,14 @@ onMounted(async()=>{
    <div class="row"><select v-if="p.features?.length" v-model="assetOwner"><option value="">整个项目</option><option v-for="f in p.features" :value="f.id">{{f.name}}</option></select>
    <button v-for="k in kinds" :class="{active:filter===k}" @click="filter=k">{{k}} {{scoped?.filter(f=>k==='全部'||kind(f.name)===k).length}}</button><i></i><input hidden multiple type="file" ref="assetUpload" @change="uploadAssets"><button :disabled="p.busy||sending" @click="assetUpload?.click()"><Plus/>上传</button></div>
    <AssetPreview ref="assetPreview" @edit="edit"/>
-   <div class="grid"><div v-for="f in visible" :key="f.name" class="tile">
+   <div class="grid"><button v-for="f in visible" :key="f.name" class="tile" aria-haspopup="dialog"
+    :aria-label="'预览 '+f.name" @click="assetPreview?.open(f.name,p.url+pathUrl(f.name),kind(f.name),editable(f.name))">
     <img v-if="kind(f.name)==='图片'" :src="p.url+pathUrl(f.name)" alt="">
-    <audio v-else-if="kind(f.name)==='音频'" controls :src="p.url+pathUrl(f.name)"></audio>
+    <AudioLines v-else-if="kind(f.name)==='音频'" :size="38"/>
     <component v-else :is="kind(f.name)==='3D 模型'?Box:FileText" :size="38"/>
-    <button :aria-label="'预览 '+f.name" @click="assetPreview?.open(f.name,p.url+pathUrl(f.name),kind(f.name),editable(f.name),$event)">{{f.name}}</button>
+    <span>{{f.name}}</span>
     <small>{{(f.size/1024).toFixed(1)}} KB</small>
-   </div></div><div v-if="!visible?.length" class="empty">暂无资源</div>
+   </button></div><div v-if="!visible?.length" class="empty">暂无资源</div>
   </div>
   <div v-else class="editor">
    <div class="row"><select :value="selected" @change="e=>{const el=e.target as HTMLSelectElement;const val=el.value;el.value=selected;val?edit(val):leave()&&reset()}">
