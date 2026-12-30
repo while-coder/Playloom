@@ -11,6 +11,7 @@ import TaskProgress from './TaskProgress.vue'
 import ChatActivity from './ChatActivity.vue'
 import ConceptPanel from './ConceptPanel.vue'
 import Skills from './Skills.vue'
+import AssetPreview from './AssetPreview.vue'
 const themePreference=localStorage.getItem('playloom.theme')
 if(themePreference==='light'||themePreference==='dark')document.documentElement.dataset.theme=themePreference
 function toggleTheme(){
@@ -70,6 +71,7 @@ async function loadModels(){
  catch(e){modelError.value=String(e)}
 }
 const assetUpload=ref<HTMLInputElement>()
+const assetPreview=ref<InstanceType<typeof AssetPreview>>()
 const uploadOwner=ref(''),pin=ref(''),panel=ref(''),assetOwner=ref('')
 const archive=ref<Task[]>([]),notes=ref<Record<string,string>>({})
 const labels:Record<string,string>={design:'游戏设计',architecture:'技术架构',art:'美术规范',modules:'模块索引',decisions:'关键决策'}
@@ -482,11 +484,12 @@ onMounted(async()=>{
   <div v-else-if="tab==='资源'" class="assets">
    <div class="row"><select v-if="p.features?.length" v-model="assetOwner"><option value="">整个项目</option><option v-for="f in p.features" :value="f.id">{{f.name}}</option></select>
    <button v-for="k in kinds" :class="{active:filter===k}" @click="filter=k">{{k}} {{scoped?.filter(f=>k==='全部'||kind(f.name)===k).length}}</button><i></i><input hidden multiple type="file" ref="assetUpload" @change="uploadAssets"><button :disabled="p.busy||sending" @click="assetUpload?.click()"><Plus/>上传</button></div>
-   <div class="grid"><div v-for="f in visible" class="tile">
-    <img v-if="kind(f.name)==='图片'" :src="p.url+pathUrl(f.name)">
+   <AssetPreview ref="assetPreview" @edit="edit"/>
+   <div class="grid"><div v-for="f in visible" :key="f.name" class="tile">
+    <img v-if="kind(f.name)==='图片'" :src="p.url+pathUrl(f.name)" alt="">
     <audio v-else-if="kind(f.name)==='音频'" controls :src="p.url+pathUrl(f.name)"></audio>
     <component v-else :is="kind(f.name)==='3D 模型'?Box:FileText" :size="38"/>
-    <button v-if="editable(f.name)" @click="edit(f.name)">{{f.name}}</button><a v-else :href="p.url+pathUrl(f.name)" target="_blank" rel="noreferrer">{{f.name}}</a>
+    <button :aria-label="'预览 '+f.name" @click="assetPreview?.open(f.name,p.url+pathUrl(f.name),kind(f.name),editable(f.name),$event)">{{f.name}}</button>
     <small>{{(f.size/1024).toFixed(1)}} KB</small>
    </div></div><div v-if="!visible?.length" class="empty">暂无资源</div>
   </div>

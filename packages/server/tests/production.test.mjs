@@ -6,6 +6,93 @@ import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {ProjectManager} from '../src/project/projectManager.ts'
 import {playtest} from '../src/project/playtest.ts'
+import {assessArt} from '../src/project/artReview.ts'
+
+function artReport(failed=false,resolved=[]){
+ const checks={}
+ for(const name of ['风格与构图','模型与材质','场景与光影','实机清晰度']){
+   const pass=!failed||name!=='模型与材质'
+   checks[name]={passed:pass,evidence:pass?'主体清晰':'岩石重复',fix:pass?'':'重做岩石',files:pass?[]:['assets/rock.png']}
+ }
+ return {checks,resolved}
+}
+
+test('art issues survive omitted findings and unverified closures',()=>{
+ const shots=['current.png']
+ const {open}=assessArt(artReport(true),[],shots,1)
+ const fix={id:open[0].id,screenshot:'old.png',evidence:'岩石已重做'}
+ assert.equal(assessArt(artReport(),open,shots,2).passed,false)
+ assert.equal(assessArt(artReport(false,[fix]),open,shots,2).passed,false)
+ assert.equal(assessArt(artReport(false,[{...fix,screenshot:shots[0]}]),open,shots,2).passed,true)
+ assert.equal(assessArt(artReport(),[],[],2).passed,false)
+})
+
+test('3D production repairs assets before bulk work and blocks final visual regression despite gameplay approval',{timeout:45000},async t=>{
+ const {manager,project,root}=setup(t)
+ project.state.concept.proposal={engine:'Three.js'}
+ manager.settings(null,{parallelism:1,retries:0,polish:1})
+ const calls=[]
+ let reviews=0,owner
+ t.mock.method(project.codex,'get',saverId=>({saverId,async send({kind,cwd,images,prompt}){
+   calls.push(kind)
+   if(kind==='planner')return success(JSON.stringify({tasks:[job('rock','resource',0),job('game')]}))
+   if(kind==='assets'){
+     owner??=saverId
+     assert.equal(saverId,owner)
+     mkdirSync(join(cwd,'assets'),{recursive:true})
+     writeFileSync(join(cwd,'assets/rock.png'),reviews?'fixed':'old')
+     return success('岩石')
+   }
+   if(kind==='artReview'){
+     reviews++
+     if(reviews===2){
+       assert.match(prompt,/1-模型与材质/)
+       return success(JSON.stringify(artReport(false,[{id:'1-模型与材质',screenshot:images.at(-1).name,evidence:'岩石不再重复'}])))
+     }
+     if(reviews===3)assert.equal(images.length,4)
+     return success(JSON.stringify(artReport(true)))
+   }
+   if(kind==='feature'){
+     assert.equal(readFileSync(join(cwd,'assets/rock.png'),'utf8'),'fixed')
+     return success('game')
+   }
+   if(kind==='review')return success(JSON.stringify({passed:true,observations:'可玩',issues:[]}))
+   writeFileSync(join(cwd,'index.html'),'<main>scene</main>')
+   return success(JSON.stringify({reply:'done',actions:[]}))
+ }}))
+ await run(project)
+ assert.deepEqual(calls,['planner','assets','integration','artReview','assets','polish','artReview','feature','integration','artReview','review'])
+ assert.equal(project.state.status,'任务失败')
+ assert.match(project.state.messages.at(-1).text,/重做岩石/)
+ assert.equal(project.state.productionPending,true)
+ const resumed=new ProjectManager(root).get(project.state.id)
+ const resumedCalls=[]
+ t.mock.method(resumed.codex,'get',saverId=>({saverId,async send({kind,images,prompt}){
+   resumedCalls.push(kind)
+   if(kind==='assets'){
+     assert.equal(saverId,owner)
+     return success('修复')
+   }
+   if(kind==='polish')return {goalStop:'budgetLimited',messages:[],steps:[]}
+   throw Error('重复执行 '+kind)
+ }}))
+ await run(resumed)
+ assert.equal(resumed.state.status,'制作暂停')
+ const finish=new ProjectManager(root).get(project.state.id)
+ t.mock.method(finish.codex,'get',saverId=>({saverId,async send({kind,images,prompt}){
+   resumedCalls.push(kind)
+   if(kind==='polish')return success(JSON.stringify({reply:'done',actions:[]}))
+   if(kind==='artReview'){
+     assert.match(prompt,/1-模型与材质/)
+     return success(JSON.stringify(artReport(false,[{id:'1-模型与材质',screenshot:images.at(-1).name,evidence:'重新制作岩石'}])))
+   }
+   return success(JSON.stringify({passed:true,observations:'可玩',issues:[]}))
+ }}))
+ await run(finish)
+ assert.deepEqual(resumedCalls,['assets','polish','polish','artReview','review'])
+ assert.equal(finish.state.status,'已完成')
+ assert.equal(finish.state.productionPending,false)
+})
 
 function setup(t){
  const root=mkdtempSync(join(tmpdir(),'playloom-limits-'))

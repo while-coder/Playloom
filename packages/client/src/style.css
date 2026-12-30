@@ -98,7 +98,9 @@ iframe{width:100%;height:100%;border:0;border-radius:13px;background:white;box-s
 .empty{text-align:center;color:var(--soft);margin:auto;padding:50px}.empty h2{margin:16px}
 .assets,.editor{padding:18px;overflow:auto;flex:1}.row{flex-wrap:wrap}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:16px;margin-top:20px}
 .tile{display:grid;justify-items:center;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;grid-template-rows:150px auto auto;overflow:hidden;padding-bottom:12px;color:var(--accent);grid-template-columns:100%}
-.tile img,.tile audio{width:100%;max-height:150px;object-fit:contain}.tile button,.tile a{overflow-wrap:anywhere;max-width:100%}
+.tile img,.tile audio{width:100%;max-height:150px;object-fit:contain}.tile button{overflow-wrap:anywhere;max-width:100%}
+.tile{position:relative}.tile button::after{content:'';position:absolute;inset:0}.tile audio{position:relative;z-index:1}
+.tile:hover,.tile:focus-within{border-color:var(--accent)}
 .editor textarea{flex:1;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px;font:14px/1.7 Consolas,monospace;tab-size:2}
 .editor .row{margin-bottom:14px}select,input{background:var(--control);border-radius:8px;padding:9px;max-width:75%}
 .mask,dialog::backdrop{background:#0007}.mask{position:fixed;inset:0}

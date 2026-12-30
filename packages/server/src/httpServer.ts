@@ -78,6 +78,7 @@ export class PlayloomServer {
 
   private async openPreview(project: ManagedProject, origin: string) {
     const preview = listen(0, async (req, res, path) => {
+      if (req.method === 'GET') res.setHeader('Access-Control-Allow-Origin', origin)
       res.setHeader('Content-Security-Policy', "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors " + origin)
       if (req.method === 'PUT' && path === 'config.json') {
         const config = JSON.parse((await body(req)).toString())

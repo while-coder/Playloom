@@ -7,14 +7,18 @@
     "build": "vue-tsc --noEmit && vite build"
   },
   "dependencies": {
-    "vue": "^3.5.0",
-    "lucide-vue-next": "^0.552.0"
+    "lucide-vue-next": "^0.552.0",
+    "markdown-it": "^15.3.0",
+    "three": "^0.188.0",
+    "vue": "^3.5.0"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "typescript": "~5.9.3",
     "@playloom/server": "workspace:*",
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^24.0.0",
+    "@types/three": "^0.188.0",
     "@vitejs/plugin-vue": "^6.0.0",
+    "typescript": "~5.9.3",
     "vite": "^7.2.0",
     "vue-tsc": "^3.1.0"
   }

@@ -6,6 +6,7 @@ import type {CodexManager} from '../codex/codexManager.ts'
 import type {ChatMessage,ToolActivity,CodexRun,Session,Task,Project,Feature,ConceptAgent,ProjectAgent} from '../contracts.ts'
 import {replyText} from '../codex/transcript.ts'
 import {goalBudget,productionLimits} from './goalBudget.ts'
+import {artSchema,artInstructions,assessArt,buildScene,scenePlan,type ArtIssue,type ArtReport} from './artReview.ts'
 import {workInstructions,workReport} from './workReport.ts'
 import {prepareConcept} from './concept.ts'
 import {playtest,type PlayAction} from './playtest.ts'
@@ -24,19 +25,22 @@ const deliverySchema=object({reply:str,actions:{type:'array',items:object({
 })}})
 const reviewSchema=object({usedSkills,passed:{type:'boolean'},observations:str,issues:{type:'array',items:object({category:str,evidence:str,fix:str})}})
 type Review={passed:boolean,observations:string,issues:{category:string,evidence:string,fix:string}[]}
-const replay='提供 actions 让平台从全新存档进入实际玩法，按目标设备覆盖主要流程。用 device 动作的 key 指定 desktop（1280×800，默认）、portrait（390×844）、landscape（844×390）或 tablet（1024×768），每次切换从全新存档开始。跨端游戏分别提供电脑和手机操作。每种设备自动记录开场和结束画面，关键节点另用 screenshot 截图。click、drag 使用相对视口的 0~1 坐标，触屏设备使用触摸。key 使用浏览器按键名。ms 为按键时长或动作后等待时间，screenshot 先等待再截图，每步最多 30000 毫秒。按场景需要安排步骤，建议 100 步内。无关字段填 0 或空字符串。'
+const captureInstructions='用 device 动作的 key 指定 desktop（1280×800，默认）、portrait（390×844）、landscape（844×390）或 tablet（1024×768），每次切换从全新存档开始。跨端游戏分别提供电脑和手机操作。每种设备自动记录开场和结束画面，关键节点另用 screenshot 截图。click、drag 使用相对视口的 0~1 坐标，触屏设备使用触摸。key 使用浏览器按键名。ms 为按键时长或动作后等待时间，screenshot 先等待再截图，每步最多 30000 毫秒。按场景需要安排步骤，建议 100 步内。无关字段填 0 或空字符串。'
+const replay='提供 actions 让平台从全新存档进入实际玩法，按目标设备覆盖主要流程。'+captureInstructions
+const sceneReplay='提供 actions，在目标设备直接拍摄代表场景，包含静止和运动状态。'+captureInstructions
 const roleSkills:Record<CodexRun['kind'],string[]>={
+ artReview:['art','art-3d'],
  chat:[],research:['design'],design:['design','production','level-design','progression'],illustration:['art'],
  assets:['art','production'],planner:['director','production','design'],
  feature:['development','loop','production','art','ui','feel'],
  integration:['production','test','polish'],review:['quality-review','test'],polish:['polish','feel','ui','art','test']
 }
 type Result={reply:string,summary:string}&Record<typeof memoryKeys[number],string>
-type Assignment={kind:'feature'|'resource'|'optionalResource'|'integration',saverId?:string,feature:string,title:string,instruction:string,stage:number,files:string[]}
+type Assignment={scene?:boolean,kind:'feature'|'resource'|'optionalResource'|'integration',saverId?:string,feature:string,title:string,instruction:string,stage:number,files:string[]}
 type Plan={answer:string,tasks:Assignment[]}
 type Delivery=Result & {actions:PlayAction[]}
 type WorkOutput={task:Task,value:Result & {actions?:PlayAction[]}}
-type ReviewRecord={task:Task,findings:string,polish?:{task:Task,value:Delivery}}
+type ReviewRecord={task:Task,findings:string,art?:Task,open?:ArtIssue[],repairs?:Task[],polish?:{task:Task,value:Delivery}}
 export interface ProductionCheckpoint {
  demand:string
  images:string[]
@@ -45,6 +49,7 @@ export interface ProductionCheckpoint {
  plan?:{task:Task,groups:Assignment[][]}
  staging?:Record<number,string>
  work:Record<number,WorkOutput>
+ preview?:{reviews:ReviewRecord[],approved?:Task}
  reviews:ReviewRecord[]
 }
 
@@ -135,6 +140,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    p.productionPending=true
  }
  const production=!!p.productionPending
+ const threeD=production&&/3d|three\.?js|babylon|playcanvas|三维/i.test(concept.proposal?.engine??'')
  if(production){
    for(const name of concept.illustrations??[])attachments.push({path:join(base,name),name})
  }
@@ -208,6 +214,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    }
    if(production||kind==='design'){
      const selected=roleSkills[kind].map(name=>'game-'+name)
+     if(threeD&&['assets','feature','integration','polish'].includes(kind))selected.push('game-art-3d')
      const guides=skills.filter(s=>selected.includes(s.name)).map(s=>readFileSync(join(s.path,'SKILL.md'),'utf8'))
      if(guides.length)prompt+='\n以下为已启用的制作指导，仅在本任务职责和权限范围内采用。\n'+guides.join('\n')
    }
@@ -352,6 +359,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      const plan=await execute<Plan>(control,'planner',base,
        context()+'\n功能列表（名称、功能目录、摘要）：'+JSON.stringify(features.map(f=>[f.name,'features/'+f.id,f.summary]))+
        (pinned?'\n用户指定本次只处理「'+pinned.name+'」，按需拆分该功能或直接回答。':'')+'\n'+brief+'\n'+assets+'\n用户需求：'+demand+
+       (threeD?'\n'+scenePlan:'')+
        (mustProduce?'\n必须安排 feature 实际开发任务。列出需要制作的资源任务、引用路径、功能加载和验收。':''),
        {readonly:true,instructions:planner,schema:planSchema})
      if(!plan.tasks.length){
@@ -364,6 +372,12 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        a.files=a.files.map(x=>x.replaceAll('\\','/').replace(/^\.\//,''))
      }
      groups=batches(plan.tasks,features)
+     if(threeD){
+       const early=plan.tasks.filter(a=>a.stage===0&&a.kind==='resource')
+       const rest=plan.tasks.filter(a=>!early.includes(a))
+       const scene:Assignment={scene:true,kind:'integration',feature:'',title:'搭建代表性 3D 实机场景',instruction:buildScene,stage:0,files:[]}
+       groups=[...batches(early,features),[scene],...batches(rest,features)]
+     }
      if(production||plan.tasks.length>1){
        groups.push([{kind:'integration',feature:'',title:'集成与验证',instruction:'整合上述任务，核对原需求、接口与实际游戏，处理遗漏，验证并汇总。',stage:groups.at(-1)![0].stage+1,files:[]}])
      }
@@ -383,6 +397,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    })
    let result=''
    const reports:string[]=[]
+   let remainingPolish=Math.max(0,Math.trunc(limits.polish)||0)
    let offset=0
    for(const group of groups){
      if(cancelled)throw Error('已停止')
@@ -437,7 +452,8 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
              if(!task.files.length)throw Error('未交付资源文件')
              value.summary='资源交接：'+task.files.join('、')+'\n'+value.summary
            }else{
-             value=await execute<WorkOutput['value']>(task,feature??'integration',cwd,prompt+(delivery?'\n'+replay:''),{schema:delivery?deliverySchema:undefined,
+             const capture=a.scene?sceneReplay:replay
+             value=await execute<WorkOutput['value']>(task,feature??'integration',cwd,prompt+(delivery?'\n'+capture:''),{schema:delivery?deliverySchema:undefined,
                instructions:parallel?'你是 Playloom 游戏功能开发者。只在本次工作目录写入分配的文件，原工程只读。使用相对资源路径，静态 Web 游戏，无外部依赖。禁止提交。':undefined})
            }
          }catch(error){
@@ -488,72 +504,145 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        for(const path of cleanup)rmSync(path,{recursive:true,force:true})
      }
      offset+=group.length
-   }
-   const skipped=tasks.filter(t=>t.state==='已跳过').map(t=>t.title+' · '+t.note)
-   if(!production)return [result,...skipped].join('\n\n')
-   let remainingPolish=Math.max(0,Math.trunc(limits.polish)||0)
-   for(let round=0;;round++){
-     if(cancelled)throw Error('已停止')
-     let record=checkpoint.reviews[round]
-     if(record){
-       if(record.task.state==='完成'||!remainingPolish)tasks.push(record.task)
-       if(record.polish){
-         tasks.push(record.polish.task)
-         actions=record.polish.value.actions
-         result=record.polish.value.reply
-         continue
-       }
-     }else{
-       p.status='实机截图与品质审核 · 第'+(round+1)+'轮'
-       const check=add(p.status,integration.stage+1+round*2)
-       check.state='执行中'
-       check.status='浏览器回放'
-       update()
-       const evidence=await retry(check,async()=>{
-         try{
-           return await playtest(base,join(store.metadataFolder,'reviews',check.id),actions,controller.signal)
-         }catch(error){
-           throw Error('未完成浏览器回放：'+String(error).split('\n')[0])
-         }
-       })
-       const {images,errors}=evidence
-       check.screenshots=images.map(image=>image.name)
-       const review=await execute<Review>(check,'review',base,[
-         brief,demand,'以下可选资源已跳过，请核对替代反馈，不要仅因缺少这些资源而拒绝交付：'+skipped.join('、'),images.length?'以本轮最新截图独立判断，不采信开发者自评。末尾的实机图按设备和操作顺序排列：'+check.screenshots.join('、')+'。对照 concept.png 和 game-intro.md。':'本轮入口加载失败，无实机图，必须报告阻塞原因。',
-         '回放输入：'+JSON.stringify(actions),'运行异常：'+JSON.stringify(errors),
-         '检查是否进入实际玩法、方案内容量与变化、角色和场景辨识度、HUD、反馈和完整流程。检查代码与配置区分观测和推断。未进入玩法、关键缺失或明显占位必须返回具体 issues，给出可复测的修复要求。'
-       ].join('\n'),{readonly:true,instructions:'你是独立游戏品质审核员，只读，不修改项目。用中文返回本轮截图观察和阻塞交付的问题，仅在没有阻塞项时 passed=true。',schema:reviewSchema},images)
-       const findings=[review.observations,...review.issues.map(i=>i.category+' · '+i.evidence+' → '+i.fix),...errors].join('\n')
-       if(review.passed&&!review.issues.length&&!errors.length){
-         p.productionPending=false
-         store.production=undefined
-         complete(check,findings)
-         return [result,'实机审核通过：'+review.observations,...skipped].join('\n\n')
-       }
-       record={task:check,findings}
-       checkpoint.reviews.push(record)
-       if(!remainingPolish){
-         check.state='失败';check.status='审核未通过';check.reply=findings
-         throw Error('已达到本次打磨上限（'+limits.polish+' 轮），品质审核仍未通过。\n'+findings)
-       }
-       complete(check,'需打磨：'+findings)
+     if(group[0].scene){
+       const preview=checkpoint.preview??={reviews:[]}
+       await verify(preview.reviews,group[0])
+       reports.push('复用审核通过的代表场景实现，保持材质、尺度、光影和构图质量。正式回放覆盖代表场景和其他主要场景。'+preview.approved?.reply)
      }
-     if(!remainingPolish)throw Error('本次未启用打磨，品质审核仍未通过。\n'+record.findings)
+   }
+   if(!production)return [result,...skippedTasks()].join('\n\n')
+   return verify(checkpoint.reviews,integration)
+
+   function skippedTasks(){
+     return tasks.filter(t=>t.state==='已跳过').map(t=>t.title+' · '+t.note)
+   }
+   function shots(task:Task){
+     return (task.screenshots??[]).map(name=>({name,path:join(store.metadataFolder,'reviews',task.id,name)}))
+   }
+   async function repairAssets(record:ReviewRecord,images:typeof attachments){
      const {task:check,findings}=record
-     const images=(check.screenshots??[]).map(name=>({name,path:join(store.metadataFolder,'reviews',check.id,name)}))
-     p.status='按审核意见打磨 · 第'+(round+1)+'轮'
-     const polish=add(p.status,check.stage+1)
-     const fixed=await execute<Delivery>(polish,'polish',base,[
-       context(),brief,demand,...skipped,'按本轮审核逐项修复并复测，保留已通过的内容。',images.length?'实机截图顺序：'+check.screenshots?.join('、')+'。':'本轮入口加载失败，无实机图。',
-       findings,'上次操作：'+JSON.stringify(actions),replay,workInstructions,'汇总整款游戏的交付情况、操作和仍未验证的内容。'
-     ].join('\n'),{schema:deliverySchema},images)
-     store.saveMemory(fixed)
-     actions=fixed.actions
-     result=fixed.reply
-     p.revision++
-     record.polish={task:polish,value:fixed}
-     remainingPolish--
-     complete(polish,result)
+     const affected=new Set(record.open?.flatMap(issue=>issue.files))
+     for(const [index,owner] of assignments.slice(0,offset).entries()){
+       if(owner.kind!=='resource'&&owner.kind!=='optionalResource')continue
+       const files=rows[index].files.filter(file=>affected.has(file))
+       if(!files.length||record.repairs?.some(t=>t.files.some(f=>files.includes(f))))continue
+       p.status='美术返工 · '+owner.title
+       const repair=add(p.status,check.stage,files)
+       const cwd=join(store.metadataFolder,'staging',repair.id)
+       mkdirSync(cwd,{recursive:true})
+       try{
+         transfer(base,cwd,files)
+         const revised=await execute<Result>(repair,owner,cwd,[
+           brief,demand,owner.instruction,findings,'原工程只读路径 '+base,
+           '本轮仅重制以下源资源，保留原有接口、挂点和路径：'+files.join('、')+'。对照实机与效果图修复造型和材质，不能仅靠换色或叠加简单几何体。'
+         ].join('\n'),{instructions:'你是原 3D 资源制作人员。只修改当前隔离目录中指定资源，按实际相机复核效果。'},images)
+         transfer(cwd,base,files)
+         p.revision++
+         record.repairs??=[]
+         record.repairs.push(repair)
+         complete(repair,revised.reply)
+       }finally{rmSync(cwd,{recursive:true,force:true})}
+     }
+   }
+
+   async function verify(records:ReviewRecord[],target:Assignment){
+     const scene=!!target.scene
+     const skipped=skippedTasks()
+     for(let round=0;;round++){
+       if(cancelled)throw Error('已停止')
+       let record=records[round]
+       if(record?.art)tasks.push(record.art)
+       if(record?.repairs)tasks.push(...record.repairs)
+       if(record){
+         if(record.task.state==='完成'||!remainingPolish)tasks.push(record.task)
+         if(record.polish){
+           tasks.push(record.polish.task)
+           actions=record.polish.value.actions
+           result=record.polish.value.reply
+           continue
+         }
+       }else{
+         if(scene&&checkpoint.preview?.approved){
+           tasks.push(checkpoint.preview.approved)
+           return checkpoint.preview.approved.reply??''
+         }
+         p.status=(scene?'代表场景美术审核':'实机截图与品质审核')+' · 第'+(round+1)+'轮'
+         const check=add(p.status,target.stage+1+round*2)
+         check.state='执行中'
+         check.status='浏览器回放'
+         update()
+         const evidence=await retry(check,async()=>{
+           try{
+             return await playtest(base,join(store.metadataFolder,'reviews',check.id),actions,controller.signal)
+           }catch(error){
+             throw Error('未完成浏览器回放：'+String(error).split('\n')[0])
+           }
+         })
+         const {images,errors}=evidence
+         check.screenshots=images.map(image=>image.name)
+         let art:Task|undefined
+         let visual:ReturnType<typeof assessArt>|undefined
+         if(threeD){
+           art=scene?check:add('整游 3D 美术审核 · 第'+(round+1)+'轮',check.stage)
+           const previous=records.at(-1)?.open??[]
+           const reference=!scene&&checkpoint.preview?.approved
+           const baseline=reference?shots(reference):[]
+           const report=await execute<ArtReport>(art,'artReview',base,[
+             brief,demand,scene?'仅审核代表场景，不要求完整流程。':'审核正式游戏，核对代表场景是否退化及各主要场景是否一致。',
+             '效果图顺序：'+concept.illustrations?.join('、'),
+             '历史基准图（仅供对比）：'+baseline.map(i=>i.name).join('、'),
+             '末尾本轮实机截图：'+check.screenshots.join('、'),'回放异常：'+errors.join('、'),
+             '已交付资源：'+rows.slice(0,offset).flatMap(t=>t.files.filter(f=>f.startsWith('assets/'))).join('、'),
+             '待复测缺陷：'+JSON.stringify(previous)
+           ].join('\n'),{readonly:true,instructions:artInstructions,schema:artSchema},[...baseline,...images])
+           visual=assessArt(report,previous,check.screenshots,round+1)
+           if(!scene)complete(art,(visual.passed?'通过':'需打磨')+'\n'+visual.findings)
+         }
+         const review=scene?{passed:true,observations:'',issues:[]}:await execute<Review>(check,'review',base,[
+           brief,demand,'以下可选资源已跳过，请核对替代反馈，不要仅因缺少这些资源而拒绝交付：'+skipped.join('、'),images.length?'以本轮最新截图独立判断，不采信开发者自评。末尾的实机图按设备和操作顺序排列：'+check.screenshots.join('、')+'。对照 concept.png 和 game-intro.md。':'本轮入口加载失败，无实机图，必须报告阻塞原因。',
+           '回放输入：'+JSON.stringify(actions),'运行异常：'+JSON.stringify(errors),
+           '检查是否进入实际玩法、方案内容量与变化、角色和场景辨识度、HUD、反馈和完整流程。检查代码与配置区分观测和推断。未进入玩法、关键缺失或明显占位必须返回具体 issues，给出可复测的修复要求。'
+         ].join('\n'),{readonly:true,instructions:'你是独立游戏品质审核员，只读，不修改项目。用中文返回本轮截图观察和阻塞交付的问题，仅在没有阻塞项时 passed=true。',schema:reviewSchema},images)
+         const findings=[visual?.findings,review.observations,...review.issues.map(i=>i.category+' · '+i.evidence+' → '+i.fix),...errors].filter(Boolean).join('\n')
+         if((!visual||visual.passed)&&review.passed&&!review.issues.length&&!errors.length){
+           if(scene){
+             checkpoint.preview!.approved=check
+             complete(check,findings)
+             return findings
+           }
+           p.productionPending=false
+           store.production=undefined
+           complete(check,findings)
+           return [result,'实机审核通过：'+review.observations,...skipped].join('\n\n')
+         }
+         record={task:check,findings,art:scene?undefined:art,open:visual?.open}
+         records.push(record)
+         if(!remainingPolish){
+           check.state='失败';check.status='审核未通过';check.reply=findings
+           throw Error('已达到本次打磨上限（'+limits.polish+' 轮），品质审核仍未通过。\n'+findings)
+         }
+         complete(check,'需打磨：'+findings)
+       }
+       if(!remainingPolish)throw Error('本次未启用打磨，品质审核仍未通过。\n'+record.findings)
+       const {task:check,findings}=record
+       const images=shots(check)
+       if(record.open?.length)await repairAssets(record,images)
+       p.status=(scene?'代表场景打磨':'按审核意见打磨')+' · 第'+(round+1)+'轮'
+       const polish=add(p.status,check.stage+1)
+       const fixed=await execute<Delivery>(polish,'polish',base,[
+         context(),brief,demand,...skipped,'按本轮审核逐项修复并复测，保留已通过的内容。',images.length?'实机截图顺序：'+check.screenshots?.join('、')+'。':'本轮入口加载失败，无实机图。',
+         findings,...(record.repairs??[]).map(t=>'源资源已返工，核对接入：'+t.reply),
+         '上次操作：'+JSON.stringify(actions),scene?sceneReplay:replay,workInstructions,
+         scene?'仅重做代表场景中不达标的部分，保持可复用，重新拍摄相同视角。':'汇总整款游戏的交付情况、操作和仍未验证的内容。'
+       ].join('\n'),{schema:deliverySchema},images)
+       store.saveMemory(fixed)
+       actions=fixed.actions
+       result=fixed.reply
+       p.revision++
+       record.polish={task:polish,value:fixed}
+       remainingPolish--
+       complete(polish,result)
+     }
    }
  }
  const done=processRequest().then(reply=>{

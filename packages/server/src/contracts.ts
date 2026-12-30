@@ -60,7 +60,7 @@ export interface Concept {
  version?:string
 }
 export type ConceptAgent='research'|'design'|'illustration'
-export type ProjectAgent=ConceptAgent|'assets'|'planner'|'integration'|'review'|'polish'
+export type ProjectAgent=ConceptAgent|'assets'|'planner'|'integration'|'review'|'artReview'|'polish'
 export interface Project {
  productionPending?:boolean
  concept:Concept

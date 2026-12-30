@@ -57,7 +57,7 @@ ${followup?`直接回应最后一条用户消息，写入 reply。用户要求�
     await run<NonNullable<Concept['proposal']>>('design','选择引擎与编写游戏介绍', base, prompt, {
       readonly:true, schema:proposalSchema,
       instructions:`你是游戏策划。根据调研、用户回答和参考素材制作中文方案，未指定的细节自行决定。只输出方案，禁止开发或修改文件。
-engine 选定一个适合静态 Web 的引擎，如 2D Phaser、3D Three.js，reason 解释结合玩法和设备的取舍。
+engine 写明 2D 或 3D 及适合静态 Web 的引擎名，如 2D Phaser、3D Three.js，reason 解释结合玩法和设备的取舍。
 introduction 写完整游戏介绍，包含世界观、核心循环、目标、操作、胜负和适合品类的成长。明确本次交付的内容量、玩法变化、再次游玩的理由和可实际检查的验收场景。除非明确要求原型，按成品规划，避免只描述教学演示。小体量也要有完整体验，不堆砌无关系统。
 visual 按游戏需要详细描述代表性场景和实际游玩视角效果图的构图、角色、环境、光色与 HUD。assets 按需列出原创图片、3D 模型、Spine 骨骼动画、音效的用途与交付格式，不需要的类型省略。
 如有修改意见，优先遵循最新反馈；重生成时给出明显不同的构图。不得声称已经实现。`,
