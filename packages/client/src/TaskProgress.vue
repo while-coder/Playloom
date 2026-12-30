@@ -8,12 +8,32 @@ defineEmits<{details:[id:string],resume:[]}>()
 const expanded=ref(true)
 const list=ref<HTMLOListElement>()
 const completed=computed(()=>props.tasks.filter(t=>t.state==='完成'||t.state==='已跳过').length)
-const current=computed(()=>props.tasks.find(t=>t.state==='执行中'))
+const active=computed(()=>props.busy?props.tasks.filter(t=>t.state==='执行中'):[])
+const current=computed(()=>active.value.find(t=>t.status!=='等待审核')??active.value[0])
+const now=ref(Date.now())
+watch(()=>current.value?.id,(id,_,onCleanup)=>{
+ if(!id)return
+ now.value=Date.now()
+ const timer=window.setInterval(()=>{now.value=Date.now()},1000)
+ onCleanup(()=>clearInterval(timer))
+},{immediate:true})
+function elapsed(since:number){
+ const seconds=Math.max(0,Math.floor((now.value-since)/1000))
+ const hours=Math.floor(seconds/3600),minutes=Math.floor(seconds/60)%60
+ return (hours?hours+'小时':'')+(hours||minutes?minutes+'分':'')+seconds%60+'秒'
+}
+function clock(time:number){
+ return new Date(time).toTimeString().slice(0,8)
+}
 const icons={完成:CircleCheck,执行中:LoaderCircle,等待:Circle,失败:CircleAlert,中断:CircleAlert,已停止:CirclePause,已跳过:CirclePause}
 
 watch([list,expanded,()=>current.value?.id],()=>{
- if(expanded.value)list.value?.querySelector('[aria-current="step"]')?.scrollIntoView({block:'nearest'})
-},{flush:'post'})
+ const el=list.value?.querySelector<HTMLElement>('[aria-current="step"]')
+ if(expanded.value&&el&&list.value){
+   const offset=el.getBoundingClientRect().top-list.value.getBoundingClientRect().top
+   if(offset<0||offset+el.offsetHeight>list.value.clientHeight)list.value.scrollTop+=offset
+ }
+},{flush:'post',immediate:true})
 </script>
 
 <template>
@@ -21,23 +41,34 @@ watch([list,expanded,()=>current.value?.id],()=>{
   <div class="row">
    <button v-if="tasks.length" class="toggle" :aria-expanded="expanded" @click="expanded=!expanded">
     <b>任务进度</b>
-    <span class="summary">{{!expanded && current?current.title:status==='已完成'||status===current?.title?'':status}}</span>
+    <span class="summary">{{current?current.title:status==='已完成'?'':status}}</span>
     <span class="count">{{completed}}/{{tasks.length}}</span>
     <ChevronDown :class="{collapsed:!expanded}"/>
    </button>
    <span v-else class="fallback"><span v-if="busy" class="pulse"/>{{status}}</span>
    <button v-if="canResume" class="resume" :disabled="sending" @click="$emit('resume')"><Play/>继续制作</button>
   </div>
+  <div v-if="current" class="activity">
+   <div class="operation" :title="current.operation||current.status">
+    <span v-if="active.length>1">{{active.length}} 项并行 · </span>{{current.operation||current.status}}
+   </div>
+   <div v-if="current.startedAt && current.lastActivityAt" class="timing">
+    <span :title="'开始于 '+clock(current.startedAt)">已用 {{elapsed(current.startedAt)}}</span>
+    <span :class="{quiet:now-current.lastActivityAt>=120000}">最近活动 {{clock(current.lastActivityAt)}}（{{now-current.lastActivityAt<1000?'刚刚':elapsed(current.lastActivityAt)+'前'}}）</span>
+   </div>
+  </div>
   <ol v-if="tasks.length" v-show="expanded" ref="list" aria-label="任务进度">
-   <li v-for="(task,index) in tasks" :key="task.id" :aria-current="task.state==='执行中'?'step':undefined">
+   <li v-for="(task,index) in tasks" :key="task.id" :aria-current="task.id===current?.id?'step':undefined">
     <button :data-state="task.state" :title="task.title+' · '+task.state+'，查看详情'" @click="$emit('details',task.id)">
      <span class="copy">
       <span class="title">{{index+1}}. {{task.title}}</span>
-      <small v-if="task.state==='执行中'"><template v-if="task.retries">重试 {{task.retries}} 次 · </template>{{task.status}}
+      <small v-if="task.state==='执行中'"><template v-if="task.retries">重试 {{task.retries}} 次 · </template>{{task.operation||task.status}}
+       <span v-if="active.length>1&&task.startedAt&&task.lastActivityAt">已用 {{elapsed(task.startedAt)}} · 最近活动 {{clock(task.lastActivityAt)}}</span>
        <span v-for="step in task.steps.filter(s=>s.startsWith('›'))">{{step}}</span>
       </small>
      </span>
-     <small v-if="['失败','中断','已停止','已跳过'].includes(task.state)">{{task.state}}</small>
+     <small v-if="task.status==='等待同批任务合入'">已保存，待合入</small>
+     <small v-else-if="['失败','中断','已停止','已跳过'].includes(task.state)">{{task.state}}</small>
      <component :is="icons[task.state]" role="img" :aria-label="task.state"/>
     </button>
    </li>
@@ -51,6 +82,10 @@ watch([list,expanded,()=>current.value?.id],()=>{
 .toggle b,.resume,small{flex:none}
 .summary,.fallback{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .summary{flex:1;text-align:left;color:var(--soft);font-size:12px}
+.activity{padding:0 6px 9px;font-size:12px;line-height:1.6}
+.operation{color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.timing{display:flex;flex-wrap:wrap;gap:0 12px;color:var(--soft);font-variant-numeric:tabular-nums}
+.quiet{color:var(--text);font-weight:600}
 .count{font-variant-numeric:tabular-nums}
 .collapsed{transform:rotate(-90deg)}
 .resume{padding:5px;color:var(--accent);gap:4px}

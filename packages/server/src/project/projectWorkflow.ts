@@ -36,7 +36,7 @@ const roleSkills:Record<CodexRun['kind'],string[]>={
  integration:['production','test','polish'],review:['quality-review','test'],polish:['polish','feel','ui','art','test']
 }
 type Result={reply:string,summary:string}&Record<typeof memoryKeys[number],string>
-type Assignment={scene?:boolean,kind:'feature'|'resource'|'optionalResource'|'integration',saverId?:string,feature:string,title:string,instruction:string,stage:number,files:string[]}
+type Assignment={scene?:boolean,fullAccessRole?:boolean,kind:'feature'|'resource'|'optionalResource'|'integration',saverId?:string,feature:string,title:string,instruction:string,stage:number,files:string[]}
 type Plan={answer:string,tasks:Assignment[]}
 type Delivery=Result & {actions:PlayAction[]}
 type WorkOutput={task:Task,value:Result & {actions?:PlayAction[]}}
@@ -70,8 +70,21 @@ const developer=`你是 Playloom 游戏制作助手。用中文简洁沟通。�
 const planner=`你是 Playloom 游戏主控。只读查看游戏目录并分派需求，不能修改文件。按提供的 schema 输出。
 纯咨询直接填写 answer 并返回空 tasks。需要制作则填写 tasks。不要因为用户在询问而擅自修改。
 feature 是持久功能名。每个独立活动、系统、玩法或独立新功能用独立、简短、稳定名称，如“冰雪节活动”。一个活动的奖励、时间、关卡、修复都归到此活动。结合已有功能列表和近期对话理解“它”“继续”等，命中已有功能必须精确复用原名。按复杂度拆分可独立验收的任务。大型玩法可分为多个独立模块，同一功能需要多个步骤时复用功能名，按依赖递增 stage。
-kind 为 feature（功能）、resource（必需资源）、optionalResource（可选资源）。先检查已有素材，按需要拆分角色、场景、UI、模型、特效、音效等可独立制作的资源，每组用独立名称，列明 assets/ 下的具体输出文件。资源能并行就安排在同一阶段，依赖资源的玩法在后续阶段；独立的功能可与资源并行。未明确要求必须交付的音效和装饰使用 optionalResource，不能将其列为功能验收的前置条件。音效只用 Sound，无法使用时允许省略并说明。不要生成音乐。
+kind 为 feature（功能）、resource（必需资源）、optionalResource（可选资源）。先检查已有素材，按需要拆分角色、场景、UI、模型、特效、音效等可独立制作的资源，每组用独立名称，列明 assets/ 下的具体输出文件。独立材质模块、着色器等配套代码必须在 files 中逐个列明，资源任务只负责这些文件的独立验证，游戏入口、运行时接入和实机验收交给后续开发或场景搭建。资源能并行就安排在同一阶段，依赖资源的玩法在后续阶段；独立的功能可与资源并行。未明确要求必须交付的音效和装饰使用 optionalResource，不能将其列为功能验收的前置条件。音效只用 Sound，无法使用时允许省略并说明。不要生成音乐。
 instruction 写清本任务目标、与其他任务的接口。独立任务用相同 stage，依赖前项时递增 stage。files 列出独占写入的相对文件路径，只能是具体文件，不能是目录或通配符。无法确定范围或需要删除文件就用空数组，平台会串行。不要安排额外集成任务，多任务后平台自动集成。`
+function resourceCode(files:string[]){
+ return files.filter(file=>/^assets\/.+\.(?:[cm]?[jt]sx?|glsl|wgsl|vert|frag|vs|fs|shader)$/i.test(file))
+}
+
+const productionAccess=`
+本轮使用完全访问模式。角色只表示专业分工，所有制作角色都可以编写和运行代码、制作资源、执行命令、联网获取工具、在工作区安装所需依赖并自行验证。遇到缺失的工具、依赖或配套代码，先在任务范围内补齐或尝试可行替代，确实无法继续时再报告阻塞。
+遵守任务的交付路径、用户要求和工具授权。可在当前工作区使用临时脚本和测试文件，结束时清理自己创建的临时文件，不修改其他任务的文件，不提交代码。`
+
+function resourceInstructions(optional:boolean){
+ return '你负责游戏资源及配套代码。检查并复用已有素材，在当前工作区 assets/ 交付分配的原创资源与模块，验证文件和接口。仅用 Sound 制作音效，不制作音乐。汇报相对路径、用途、接入方法及缺项。'+
+   (optional?'这是可选资源，不可用时说明原因并标记 blocked。':'')
+}
+
 function batches(work:Assignment[],features:Feature[]){
  const groups:Assignment[][]=[]
  const locks=(a:Assignment)=>a.files.map(file=>{
@@ -91,17 +104,30 @@ function batches(work:Assignment[],features:Feature[]){
 
 async function runGroup<T>(group:Assignment[],limit:number,run:(a:Assignment,index:number)=>Promise<T>){
  const results:T[]=[]
+ const blocked:string[]=[]
  let next=0,failed=false
  async function worker(){
    while(!failed&&next<group.length){
      const index=next++
      try{results[index]=await run(group[index],index)}
-     catch(error){failed=true;throw error}
+     catch(error){
+       if(error instanceof GoalPaused && error.reason==='blocked'){
+         blocked.push(group[index].title+'：'+error.message)
+         continue
+       }
+       failed=true
+       throw error
+     }
    }
  }
  const workers=await Promise.allSettled(Array.from({length:Math.min(group.length,Math.max(1,limit||1))},worker))
  const failure=workers.find(w=>w.status==='rejected')
  if(failure)throw failure.reason
+ if(blocked.length){
+   const pause=new GoalPaused('blocked')
+   pause.message=blocked.join('\n\n')
+   throw pause
+ }
  return results
 }
 
@@ -181,15 +207,29 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    controller.abort()
    for(const task of tasks)if(task.state==='执行中'&&task.saverId)codex.get(task.saverId).stop()
  }
+ function begin(task:Task,status:string){
+   const now=Date.now()
+   task.startedAt??=now
+   task.lastActivityAt=now
+   task.state='执行中'
+   task.status=status
+   task.operation=undefined
+   update()
+ }
  async function call(task:Task,thread:CodexThread,kind:CodexRun['kind'],cwd:string,prompt:string,options:CodexOptions,extra:typeof attachments,onSaver:(id:string)=>void){
    const commentary=new Map<string,Project['messages'][number]>()
    const tools=new Map<string,ToolActivity>()
    let group:ChatMessage|undefined
    let plan:ChatMessage|undefined
    task.available=skills.map(s=>s.name)
-   task.state='执行中';task.status='连接中'
-   update()
+   begin(task,'连接中')
+   const touch=()=>{task.lastActivityAt=Date.now()}
+   const running=new Map<string,string>()
+   let finishedLabel=''
    function sync(session:Session){
+     touch()
+     if(session.status!==finishedLabel)finishedLabel=''
+     if(!running.size)task.operation=finishedLabel?'等待下一步':undefined
      const changed=task.status!==session.status||task.steps!==session.steps||task.reads!==session.reads
      task.reads=session.reads
      if(session.note)task.note=session.note
@@ -222,8 +262,17 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    const session=await thread.send({
      taskId:task.id,kind,title:task.title,onSaver,
      cwd,prompt,images:[...attachments,...extra],
-     options:{...options,model:request.model,skills,instructions:(options.instructions??developer)+skillGuidance},onChange:sync,
+     options:{...options,model:request.model,skills,instructions:(options.instructions??developer)+(options.readonly?'':productionAccess)+skillGuidance},onChange:sync,
+     onOutput:touch,
      onTool:activity=>{
+       touch()
+       if(activity.state==='执行中'){
+         running.set(activity.id,[activity.label,activity.detail.trim().slice(0,160)].filter(Boolean).join(' · '))
+       }else{
+         running.delete(activity.id)
+         finishedLabel=activity.label
+       }
+       task.operation=[...running.values()].at(-1)??'等待下一步'
        const existing=tools.get(activity.id)
        if(existing){
          Object.assign(existing,activity,{detail:activity.detail.trim() || existing.detail})
@@ -237,6 +286,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        }
      },
      onFinal:(id,raw)=>{
+       touch()
        const text=replyText(raw)
        if(!text)return
        const message=commentary.get(id)
@@ -249,6 +299,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        store.save(p)
      },
      onCommentary:(id,text,completed)=>{
+       touch()
        const message=commentary.get(id)
        if(message)message.text=text
        else if(text.trim()){
@@ -264,6 +315,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      }
    })
    sync(session)
+   task.operation=undefined
    return session
  }
  async function retry<T>(task:Task,run:()=>Promise<T>):Promise<T>{
@@ -285,8 +337,14 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      }
    }
  }
- async function execute<T>(task:Task,agent:ProjectAgent|Feature|Assignment,cwd:string,prompt:string,options:CodexOptions,extra:typeof attachments=[]):Promise<T>{
+ async function execute<T>(task:Task,agent:ProjectAgent|Feature|Assignment,cwd:string,prompt:string,options:CodexOptions,extra:typeof attachments=[],validate?:()=>void):Promise<T>{
    if(cancelled)throw Error('已停止')
+   // Start legacy asset and repair tasks without the previous no-code instructions.
+   // The staging directory and completed work are independent of the thread.
+   if(typeof agent!=='string'&&'kind' in agent&&!agent.fullAccessRole){
+     agent.saverId=undefined
+     agent.fullAccessRole=true
+   }
    const current=typeof agent==='string'?p.agentSaverIds?.[agent]:agent.saverId
    let thread=current?codex.get(current):codex.create()
    function bind(id:string){
@@ -302,7 +360,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    bind(thread.saverId)
    const kind=typeof agent==='string'?agent:'kind' in agent?'assets':'feature'
    return retry(task,async()=>{
-     const hint=task.retries?'\n上次执行未完成。请先核对已有成果，复用已完成的内容，继续完成本次任务。':''
+     const hint=task.retries?'\n'+(validate?task.note:'上次执行未完成')+'。请先核对已有成果，复用已完成的内容，继续完成本次任务。':''
      const session=await call(task,thread,kind,cwd,prompt+hint,options,extra,bind)
      if(session.goalStop && pauses[session.goalStop]){
        const pause=new GoalPaused(session.goalStop)
@@ -312,6 +370,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
      if(cancelled||session.status!=='已完成')throw Error(session.status)
      const text=session.messages.findLast(message=>!message.user)?.text.trim()
      if(!text)throw Error('Codex 未返回任务结果')
+     validate?.()
      if(!options.schema)return workReport(text) as T
      const value=JSON.parse(text)
      if(options.schema===deliverySchema){
@@ -392,6 +451,10 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    const rows=assignments.map((assignment,index)=>{
      const savedWork=checkpoint.work[index]
      if(!savedWork)return add(assignment.title,assignment.stage,assignment.files,assignment.feature)
+     if(savedWork.task.state==='已停止'){
+       savedWork.task.state='等待'
+       savedWork.task.status='等待同批任务合入'
+     }
      tasks.push(savedWork.task)
      return savedWork.task
    })
@@ -422,6 +485,9 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
          const directory=staged??task.id
          if(isolated && !/^\d+-[a-f0-9-]+$/.test(directory))throw Error('无效的工作区编号')
          const cwd=isolated?join(store.metadataFolder,'staging',directory):base
+         if(isolated&&task.state!=='已跳过')store.drafts.set(directory,{
+           files:a.files, prefix:resource ? (a.files.length?undefined:'assets/') : feature?'features/'+feature.id+'/':undefined
+         })
          if(previous)return {task,cwd,feature,value:previous.value}
          const folder=feature?'features/'+feature.id:''
          const continuing=isolated && staged && existsSync(cwd)
@@ -435,28 +501,37 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
          if(folder)mkdirSync(join(cwd,folder,'assets'),{recursive:true})
          const delivery=production && a.kind==='integration'
          const prompt=[context(),brief,assets,'原始请求：'+demand,
+           resource?'完成资源和配套模块，按需编写生成和验证脚本，独立检查文件及接口。场景接入、依赖其他任务的联调和实机验收交给后续开发，说明待验项即可，不因缺少游戏入口或其他任务产物标记 blocked。':
            '可选资源已跳过的项目使用替代反馈并注明，不要因此阻塞交付。按本任务需要制作并接入原创图片、GLB 模型、Spine 动画与音效。优先复用用户素材。Spine 仅使用获许可的工具和运行时。新音效仅用 Sound 插件，不可用则省略并说明。逐项验证资源加载和实际表现，缺失项如实说明。','当前功能：'+a.feature,'本功能交接：'+(feature?.summary||'首次制作'),
            ...(continuing?['先检查当前工作区已保留的进度，复用已有文件，只完成剩余工作。']:[]),
            '已完成的相关工作：'+reports.join('\n'),'只负责本任务：'+a.instruction,
            folder?'本功能专属目录 '+folder+'，维护其中的 design.md（规则、配置、资源和代码入口），专属素材存放在其 assets/。已有引用保持有效。':'',
-           ...(isolated?['工作区仅含你的文件。原工程只读路径 '+base+'。仅修改本功能专属目录和当前目录这些文件：'+a.files.join('、')+'。由平台负责合入，不维护其他文档。']:[]),
+           ...(isolated?['工作区仅含你的文件。原工程只读路径 '+base+'。平台仅合入'+
+             (resource?(a.files.length?'清单中的资源文件':'assets/ 下的交付文件'):'本功能专属目录和清单中的文件')+
+             (a.files.length?'：'+a.files.join('、'):'')+'。不维护其他文档。']:[]),
            workInstructions].join('\n')
          let value:WorkOutput['value']
          try{
            if(resource){
              const optional=a.kind==='optionalResource'
+             const code=resourceCode(a.files)
              value=await execute<Result>(task,a,cwd,prompt,{
-               instructions:'你是游戏资源制作人员。检查并复用已有素材，仅在当前工作区 assets/ 制作分配的原创资源，不写代码或提交。仅用 Sound 制作音效，不制作音乐。核实文件并汇报相对路径、用途、接入方法及缺项。'+(optional?'这是可选资源，不可用时说明原因并标记 blocked。':'')
+               instructions:resourceInstructions(optional)
+             },[],()=>{
+               const files=ownedFiles(join(cwd,'assets'),'assets/').filter(file=>!a.files.length||a.files.includes(file))
+               const missing=code.filter(file=>!files.includes(file)||!readFileSync(join(cwd,file),'utf8').trim())
+               if(missing.length)throw Error('未交付配套代码：'+missing.join('、'))
+               if(!files.length)throw Error('未交付资源文件')
+               task.files=files
              })
-             task.files=ownedFiles(join(cwd,'assets'),'assets/').filter(file=>!a.files.length||a.files.includes(file))
-             if(!task.files.length)throw Error('未交付资源文件')
              value.summary='资源交接：'+task.files.join('、')+'\n'+value.summary
            }else{
              const capture=a.scene?sceneReplay:replay
              value=await execute<WorkOutput['value']>(task,feature??'integration',cwd,prompt+(delivery?'\n'+capture:''),{schema:delivery?deliverySchema:undefined,
-               instructions:parallel?'你是 Playloom 游戏功能开发者。只在本次工作目录写入分配的文件，原工程只读。使用相对资源路径，静态 Web 游戏，无外部依赖。禁止提交。':undefined})
+               instructions:parallel?'你是 Playloom 游戏功能开发者。在本次工作目录完成分配的交付，原工程只读。使用相对资源路径，静态 Web 游戏，无外部依赖。禁止提交。':undefined})
            }
          }catch(error){
+           if(isolated)store.drafts.delete(directory)
            if(cancelled||a.kind!=='optionalResource'||(error instanceof GoalPaused && error.reason!=='blocked'))throw error
            task.files=[]
            task.state='已跳过'
@@ -501,6 +576,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
          if(parallel)cleanup.add(cwd)
        }
      }finally{
+       store.drafts.clear()
        for(const path of cleanup)rmSync(path,{recursive:true,force:true})
      }
      offset+=group.length
@@ -532,16 +608,17 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
        mkdirSync(cwd,{recursive:true})
        try{
          transfer(base,cwd,files)
+         store.drafts.set(repair.id,{files})
          const revised=await execute<Result>(repair,owner,cwd,[
            brief,demand,owner.instruction,findings,'原工程只读路径 '+base,
            '本轮仅重制以下源资源，保留原有接口、挂点和路径：'+files.join('、')+'。对照实机与效果图修复造型和材质，不能仅靠换色或叠加简单几何体。'
-         ].join('\n'),{instructions:'你是原 3D 资源制作人员。只修改当前隔离目录中指定资源，按实际相机复核效果。'},images)
+         ].join('\n'),{instructions:'你是原 3D 资源制作人员。在当前隔离目录返工指定资源及配套代码，按实际相机复核效果。'},images)
          transfer(cwd,base,files)
          p.revision++
          record.repairs??=[]
          record.repairs.push(repair)
          complete(repair,revised.reply)
-       }finally{rmSync(cwd,{recursive:true,force:true})}
+       }finally{store.drafts.delete(repair.id);rmSync(cwd,{recursive:true,force:true})}
      }
    }
 
@@ -568,17 +645,21 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
          }
          p.status=(scene?'代表场景美术审核':'实机截图与品质审核')+' · 第'+(round+1)+'轮'
          const check=add(p.status,target.stage+1+round*2)
-         check.state='执行中'
-         check.status='浏览器回放'
-         update()
          const evidence=await retry(check,async()=>{
+           begin(check,'浏览器回放')
            try{
-             return await playtest(base,join(store.metadataFolder,'reviews',check.id),actions,controller.signal)
+             return await playtest(base,join(store.metadataFolder,'reviews',check.id),actions,controller.signal,operation=>{
+               check.lastActivityAt=Date.now()
+               check.operation=operation
+             })
            }catch(error){
              throw Error('未完成浏览器回放：'+String(error).split('\n')[0])
            }
          })
          const {images,errors}=evidence
+         check.status='等待审核'
+         check.operation=undefined
+         check.lastActivityAt=Date.now()
          check.screenshots=images.map(image=>image.name)
          let art:Task|undefined
          let visual:ReturnType<typeof assessArt>|undefined
@@ -653,7 +734,7 @@ export function startWorkflow(codex:CodexManager,store:ProjectStore,p:Project,re
    p.revision++
  }).finally(()=>{
    for(const task of tasks){
-     if(task.state==='等待'||task.state==='执行中'){
+     if((task.state==='等待'&&task.status!=='等待同批任务合入')||task.state==='执行中'){
        task.state='已停止';task.status=cancelled?'已停止':'本批次未完成'
      }
      store.saveTask(task)

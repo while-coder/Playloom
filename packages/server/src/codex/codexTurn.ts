@@ -24,6 +24,7 @@ export interface TurnInput {
   images: {path: string, name: string}[]
   options: CodexOptions
   onChange?: (session: Session) => void
+  onOutput?: () => void
   onTool?: (activity: ToolActivity) => void
   onFinal?: (id: string, text: string) => void
   onCommentary?: (id: string, text: string, completed: boolean) => void
@@ -266,7 +267,10 @@ export class CodexTurn {
       session.status = activity?.label || itemStatus[item.type] || '制作中'
     } else if (method === 'item/commandExecution/outputDelta') {
       const command=this.commands.get(params.itemId)
-      if(command)command.aggregatedOutput+=params.delta
+      if(command && params.delta){
+        command.aggregatedOutput+=params.delta
+        this.input.onOutput?.()
+      }
       return
     } else if (method === 'item/agentMessage/delta') {
       this.message({type: 'delta', id: params.itemId, text: params.delta})

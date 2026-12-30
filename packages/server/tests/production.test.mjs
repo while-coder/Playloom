@@ -33,7 +33,10 @@ test('3D production repairs assets before bulk work and blocks final visual regr
  manager.settings(null,{parallelism:1,retries:0,polish:1})
  const calls=[]
  let reviews=0,owner
- t.mock.method(project.codex,'get',saverId=>({saverId,async send({kind,cwd,images,prompt}){
+ t.mock.method(project.codex,'get',saverId=>({saverId,async send({kind,cwd,images,prompt,options}){
+   const readOnly=['planner','review','artReview'].includes(kind)
+   assert.equal(!!options.readonly,readOnly)
+   assert.equal(options.instructions.includes('本轮使用完全访问模式'),!readOnly)
    calls.push(kind)
    if(kind==='planner')return success(JSON.stringify({tasks:[job('rock','resource',0),job('game')]}))
    if(kind==='assets'){
@@ -41,6 +44,10 @@ test('3D production repairs assets before bulk work and blocks final visual regr
      assert.equal(saverId,owner)
      mkdirSync(join(cwd,'assets'),{recursive:true})
      writeFileSync(join(cwd,'assets/rock.png'),reviews?'fixed':'old')
+     const rock=project.assets().filter(f=>f.name==='assets/rock.png')
+     assert.equal(rock.length,1)
+     assert.ok(rock[0].staging)
+     if(reviews)assert.equal(readFileSync(join(project.store.gameFolder,'assets/rock.png'),'utf8'),'old')
      return success('岩石')
    }
    if(kind==='artReview'){
@@ -143,12 +150,20 @@ test('settings persist, workers refill free slots and optional resource failures
      if(title==='ui'){
        uiSawHero=active===2
        release()
+       writeFileSync(join(cwd,'internal.txt'),'private')
+       const drafts=project.assets().filter(f=>f.staging)
+       assert.deepEqual(drafts.map(f=>f.name),['assets/hero.png'])
+       assert.throws(()=>project.draftFolder(drafts[0].staging,'internal.txt'))
+       assert.throws(()=>project.draftFolder(drafts[0].staging,'../project.json'))
+       assert.ok(!project.files().some(f=>f.name==='assets/hero.png'))
        writeFileSync(join(cwd,'ui.js'),'ui')
        return success('ui')
      }
      if(title==='game'){
        assert.ok(prompt.includes(long))
        assert.match(prompt,/可选资源已跳过/)
+       assert.equal(project.store.drafts.size,0)
+       assert.ok(project.assets().some(f=>f.name==='assets/hero.png'&&!f.staging))
        assert.equal(readFileSync(join(cwd,'assets/hero.png'),'utf8'),'hero')
        assert.equal(existsSync(join(cwd,'assets/sound.png')),false)
        return success('done')
@@ -193,4 +208,53 @@ test('replay supports touch, multiple screens and evidence beyond step 16',{time
  assert.equal(readFileSync(images[0].path).readUInt32BE(16),1280)
  assert.equal(readFileSync(images[3].path).readUInt32BE(16),390)
  assert.notDeepEqual(readFileSync(images[3].path),readFileSync(images[4].path))
+})
+
+test('blocked mixed asset jobs preserve independent work and resume in place with scoped code permissions',{timeout:10000},async t=>{
+ const {project,manager,root}=setup(t)
+ manager.settings(null,{parallelism:1,retries:1,polish:0})
+ const ocean=job('ocean','resource')
+ ocean.files.push('assets/ocean.js')
+ const jobs=[ocean,job('boat','resource'),job('game','feature',2)]
+ const calls=[]
+ t.mock.method(project.codex,'get',saverId=>({saverId,async send({kind,title,cwd,options}){
+   if(kind==='planner')return success(JSON.stringify({tasks:jobs}))
+   calls.push(title)
+   mkdirSync(join(cwd,'assets'),{recursive:true})
+   writeFileSync(join(cwd,'assets',title+'.png'),title)
+   if(title==='ocean')return {goalStop:'blocked',steps:[],messages:[{text:'缺少模块'}]}
+   assert.match(options.instructions,/编写和运行代码/)
+   assert.doesNotMatch(options.instructions,/不写代码/)
+   writeFileSync(join(cwd,'helper.js'),'temporary')
+   return success('boat')
+ }}))
+ await run(project)
+ assert.deepEqual(calls,['ocean','boat'])
+ assert.equal(project.state.status,'制作暂停')
+ assert.equal(project.state.tasks[2].status,'等待同批任务合入')
+ assert.equal(existsSync(join(project.store.gameFolder,'assets/boat.png')),false)
+ const resumed=new ProjectManager(root).get(project.state.id)
+ t.mock.method(resumed.codex,'get',saverId=>({saverId,async send({kind,title,cwd,options,prompt}){
+   calls.push(title)
+   if(kind==='feature'){
+     assert.equal(existsSync(join(cwd,'helper.js')),false)
+     assert.equal(readFileSync(join(cwd,'assets/boat.png'),'utf8'),'boat')
+     assert.equal(readFileSync(join(cwd,'assets/ocean.js'),'utf8'),'export {}')
+     return {goalStop:'paused',steps:[],messages:[]}
+   }
+   assert.match(options.instructions,/在工作区安装所需依赖/)
+   assert.match(prompt,/assets\/ocean.js/)
+   assert.doesNotMatch(options.instructions,/不写代码/)
+   assert.equal(readFileSync(join(cwd,'assets/ocean.png'),'utf8'),'ocean')
+   if(calls.length===4){
+     assert.match(prompt,/未交付配套代码/)
+     writeFileSync(join(cwd,'assets/ocean.js'),'export {}')
+   }
+   return success('ocean')
+ }}))
+ await run(resumed)
+ assert.deepEqual(calls,['ocean','boat','ocean','ocean','game'])
+ assert.equal(resumed.state.tasks[1].retries,1)
+ assert.equal(resumed.state.tasks[2].state,'完成')
+ assert.equal(resumed.state.status,'制作暂停')
 })

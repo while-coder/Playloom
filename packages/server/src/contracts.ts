@@ -1,3 +1,9 @@
+export interface AssetFile {
+ name:string
+ size:number
+ modified:number
+ staging?:string
+}
 export interface ProductionLimits {
  parallelism:number
  retries:number
@@ -83,6 +89,9 @@ export interface Feature {
  summary:string
 }
 export interface Task {
+ startedAt?:number
+ lastActivityAt?:number
+ operation?:string
  retries?:number
  goal?:string
  screenshots?:string[]

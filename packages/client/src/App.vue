@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import {ref,computed,nextTick,onMounted,getCurrentInstance} from 'vue'
+import {ref,computed,watch,nextTick,onMounted,getCurrentInstance} from 'vue'
 import {Settings,Spool,Layers,Plus,ArrowUp,Square,Paperclip,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
-import type {Project,Task,Feature,ProductionLimits} from '@playloom/server/contracts'
+import type {AssetFile,Project,Task,Feature,ProductionLimits} from '@playloom/server/contracts'
 import {inspire,polish} from './inspiration'
 import {Lightbulb,Undo2,AudioLines} from 'lucide-vue-next'
 import {gameTitle} from './gameTitle'
@@ -22,7 +22,7 @@ function toggleTheme(){
  localStorage.setItem('playloom.theme',next)
 }
 const skillsOpen=ref(false)
-type View=Project & {url:string,files:{name:string,size:number}[]}
+type View=Project & {url:string,files:AssetFile[]}
 type ProjectSummary=Pick<Project,'id'|'name'|'busy'>
 type Progress=Pick<Project,'busy'|'status'|'steps'|'tasks'|'messages'> & {messageStart:number}
 const p=ref<View>(),list=ref<ProjectSummary[]>([])
@@ -75,7 +75,9 @@ const assetPreview=ref<InstanceType<typeof AssetPreview>>()
 const uploadOwner=ref(''),pin=ref(''),panel=ref(''),assetOwner=ref('')
 const archive=ref<Task[]>([]),notes=ref<Record<string,string>>({})
 const labels:Record<string,string>={design:'游戏设计',architecture:'技术架构',art:'美术规范',modules:'模块索引',decisions:'关键决策'}
-const scoped=computed(()=>p.value?.files.filter(f=>!assetOwner.value||f.name.startsWith('features/'+assetOwner.value+'/')))
+const liveAssets=ref<AssetFile[]>()
+const assets=computed(()=>liveAssets.value??p.value?.files)
+const scoped=computed(()=>assets.value?.filter(f=>!assetOwner.value||f.name.startsWith('features/'+assetOwner.value+'/')))
 async function showPanel(page:string){
  panel.value=page
  if(page==='制作记录'||page==='项目记忆'){
@@ -140,6 +142,37 @@ const kind=(name:string)=>/\.(png|webp|svg|jpe?g|gif)$/i.test(name)?'图片':/\.
 const visible=computed(()=>scoped.value?.filter(f=>filter.value==='全部'||kind(f.name)===filter.value))
 const editable=(name:string)=>/\.(txt|md|js|mjs|html|json|css|ts|svg|glsl|xml)$/i.test(name)
 const pathUrl=(name:string)=>name.split('/').map(encodeURIComponent).join('/')
+function assetUrl(f:AssetFile){
+ const project=p.value!
+ const base=f.staging?location.origin+'/api/'+project.id+'/draft/'+f.staging+'/':project.url
+ return base+pathUrl(f.name)+'?v='+f.modified+'-'+f.size
+}
+function previewAsset(f:AssetFile){
+ assetPreview.value?.open(f.name,assetUrl(f),kind(f.name),!f.staging&&editable(f.name),!!f.staging)
+}
+watch(()=>tab.value==='资源'&&p.value?.busy?p.value.id:'',(id,_,onCleanup)=>{
+ liveAssets.value=undefined
+ if(!id)return
+ let stopped=false,timer:number
+ onCleanup(()=>{stopped=true;clearTimeout(timer)})
+ async function refresh(){
+   try{
+     const files:AssetFile[]=await api(id+'/assets')
+     if(!stopped)liveAssets.value=files
+   }catch(error){
+     if(!stopped)console.warn('刷新资源失败',error)
+   }
+   if(!stopped)timer=window.setTimeout(refresh,1000)
+ }
+ void refresh()
+})
+watch(assets,files=>{
+ const preview=assetPreview.value
+ if(!preview?.file)return
+ const latest=files?.find(f=>f.name===preview.file?.name)
+ if(!latest)preview.close()
+ else if(assetUrl(latest)!==preview.file.url)previewAsset(latest)
+})
 let current='',serial=0
 async function api(path='',data?:unknown){
  const options=data instanceof File?{method:'POST',headers:{filename:encodeURIComponent(data.name),feature:uploadOwner.value},body:data}:data!==undefined?{method:'POST',body:JSON.stringify(data)}:{}
@@ -486,12 +519,12 @@ onMounted(async()=>{
    <button v-for="k in kinds" :class="{active:filter===k}" @click="filter=k">{{k}} {{scoped?.filter(f=>k==='全部'||kind(f.name)===k).length}}</button><i></i><input hidden multiple type="file" ref="assetUpload" @change="uploadAssets"><button :disabled="p.busy||sending" @click="assetUpload?.click()"><Plus/>上传</button></div>
    <AssetPreview ref="assetPreview" @edit="edit"/>
    <div class="grid"><button v-for="f in visible" :key="f.name" class="tile" aria-haspopup="dialog"
-    :aria-label="'预览 '+f.name" @click="assetPreview?.open(f.name,p.url+pathUrl(f.name),kind(f.name),editable(f.name))">
-    <img v-if="kind(f.name)==='图片'" :src="p.url+pathUrl(f.name)" alt="">
+    :aria-label="'预览 '+f.name" @click="previewAsset(f)">
+    <img v-if="kind(f.name)==='图片'" :src="assetUrl(f)" alt="">
     <AudioLines v-else-if="kind(f.name)==='音频'" :size="38"/>
     <component v-else :is="kind(f.name)==='3D 模型'?Box:FileText" :size="38"/>
     <span>{{f.name}}</span>
-    <small>{{(f.size/1024).toFixed(1)}} KB</small>
+    <small><b v-if="f.staging">制作中 · </b>{{(f.size/1024).toFixed(1)}} KB</small>
    </button></div><div v-if="!visible?.length" class="empty">暂无资源</div>
   </div>
   <div v-else class="editor">

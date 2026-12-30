@@ -4,16 +4,17 @@ import {ExternalLink,Pencil,X} from 'lucide-vue-next'
 const ModelPreview=defineAsyncComponent(()=>import('./ModelPreview.vue'))
 defineEmits<{edit:[name:string]}>()
 const dialog=ref<HTMLDialogElement>()
-const file=ref<{name:string,url:string,kind:string,editable:boolean}>()
+const file=ref<{name:string,url:string,kind:string,editable:boolean,staging:boolean}>()
 const content=ref(''),html=ref(''),status=ref(''),zoom=ref(false)
 
-async function open(name:string,url:string,kind:string,editable:boolean){
- file.value={name,url,kind,editable}
+async function open(name:string,url:string,kind:string,editable:boolean,staging=false){
+ file.value={name,url,kind,editable,staging}
  const current=file.value
  content.value=html.value=status.value=''
  zoom.value=false
  await nextTick()
- dialog.value?.showModal()
+ if(file.value!==current)return
+ if(!dialog.value?.open)dialog.value?.showModal()
  if(kind!=='文档'&&kind!=='代码')return
  status.value='正在加载…'
  try{
@@ -48,7 +49,7 @@ async function open(name:string,url:string,kind:string,editable:boolean){
   if(file.value===current)status.value='文件读取失败'
  }
 }
-defineExpose({open})
+defineExpose({open,file,close:()=>dialog.value?.close()})
 </script>
 
 <template>
@@ -56,7 +57,7 @@ defineExpose({open})
   <template v-if="file">
    <div class="toolbar">
     <div id="asset-name" :title="file.name">
-     <b>{{file.kind}}预览</b>
+     <b>{{file.kind}}预览{{file.staging?' · 制作中':''}}</b>
      <span>{{file.name}}</span>
     </div>
     <button v-if="file.editable" @click="$emit('edit',file.name);dialog?.close()"><Pencil/>编辑</button>
@@ -71,7 +72,7 @@ defineExpose({open})
     <div v-else-if="file.kind==='音频'" class="center">
      <audio controls :src="file.url" @error="status='音频加载失败'"></audio>
     </div>
-    <ModelPreview v-else-if="file.kind==='3D 模型'" :url="file.url"/>
+    <ModelPreview :key="file.url" v-else-if="file.kind==='3D 模型'" :url="file.url"/>
     <div v-else-if="html" class="markdown" v-html="html"></div>
     <pre v-else>{{content||'空文件'}}</pre>
    </div>

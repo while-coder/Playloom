@@ -149,6 +149,15 @@ export class PlayloomServer {
     } else if (action === 'reviews' && extra.length === 1 && /^\d+-[a-f0-9-]+$/.test(saverId) && /^(?:desktop|portrait|landscape|tablet)-\d+-(?:opening|gameplay|step-\d+)\.png$/.test(extra[0])) {
       serve(res, project.store.metadataFolder, 'reviews/' + saverId + '/' + extra[0])
       return
+    } else if (req.method === 'GET' && action === 'assets') {
+      res.end(JSON.stringify(project.assets()))
+      return
+    } else if (req.method === 'GET' && action === 'draft') {
+      const name = extra.join('/')
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'")
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      serve(res, project.draftFolder(saverId,name), name)
+      return
     } else if (action === 'progress') {
       res.end(JSON.stringify(project.progress()))
       return

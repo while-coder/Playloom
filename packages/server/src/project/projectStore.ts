@@ -6,6 +6,8 @@ import type {ProductionCheckpoint} from './projectWorkflow.ts'
 export const memoryKeys = ['design', 'architecture', 'art', 'modules', 'decisions'] as const
 
 export class ProjectStore {
+  // Only live workers can expose drafts. Never discover workspaces from old runs on disk.
+  readonly drafts = new Map<string, {files:string[], prefix?:string}>()
   production?: ProductionCheckpoint
   readonly folder: string
   readonly gameFolder: string

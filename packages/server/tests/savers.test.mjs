@@ -443,6 +443,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(finishing.store.production,undefined)
   right.chat('stop-tools', [])
   while(right.state.busy && !right.progress().messages.some(m=>m.tools)) await delay(5)
+  const active=right.progress().tasks.find(t=>t.state==='执行中')
+  assert.ok(active.startedAt>0 && active.lastActivityAt>=active.startedAt)
+  assert.match(active.operation,/执行命令/)
+  assert.doesNotMatch(active.operation,/private/)
+  const observed=active.lastActivityAt
+  await delay(5)
+  assert.equal(right.progress().tasks.find(t=>t.id===active.id).lastActivityAt,observed)
   right.stop()
   while(right.state.busy) await delay(5)
   assert.equal(right.state.messages.find(m=>m.tools).tools[0].state,'已停止')

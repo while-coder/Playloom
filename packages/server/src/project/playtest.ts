@@ -13,7 +13,7 @@ export interface PlayAction {
   ms: number
 }
 
-export async function playtest(base:string, folder:string, actions:PlayAction[], signal:AbortSignal) {
+export async function playtest(base:string, folder:string, actions:PlayAction[], signal:AbortSignal, onActivity?:(operation:string)=>void) {
   const origin='http://127.0.0.1'
   const devices=new Map([
     ['desktop',{width:1280,height:800}],['portrait',{width:390,height:844}],
@@ -61,12 +61,14 @@ export async function playtest(base:string, folder:string, actions:PlayAction[],
       const path=join(folder,name)
       await page.screenshot({path,timeout:30000})
       images.push({name,path})
+      onActivity?.('已截图 · '+name)
     }
     const x=(value:number)=>value*viewport.width
     const y=(value:number)=>value*viewport.height
     if(actions[0]?.action!=='device')await start('desktop')
     for(const [index,a] of actions.entries()){
       signal.throwIfAborted()
+      onActivity?.('浏览器回放 · 第 '+(index+1)+'/'+actions.length+' 步')
       const ms=Math.max(0,Math.min(a.ms,30000))
       if(a.action==='device'){
         if(session){

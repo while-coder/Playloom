@@ -4,7 +4,7 @@ import {dirname, join, resolve} from 'node:path'
 import {zipSync} from 'fflate'
 import log4js from 'log4js'
 import {CodexManager} from '../codex/codexManager.ts'
-import type {Project} from '../contracts.ts'
+import type {AssetFile, Project} from '../contracts.ts'
 import {listFiles, localFile} from '../files.ts'
 import {goalBudget,productionLimits,defaults} from './goalBudget.ts'
 import type {ProductionLimits} from '../contracts.ts'
@@ -108,7 +108,38 @@ export class ManagedProject {
 
   files() {
     const base = this.store.gameFolder
-    return listFiles(base).map(name => ({name, size: statSync(join(base, name)).size}))
+    return listFiles(base).map(name => {
+      const {size,mtimeMs} = statSync(join(base,name))
+      return {name,size,modified:mtimeMs}
+    })
+  }
+
+  draftFolder(id:string, name?:string) {
+    const scope = this.store.drafts.get(id)
+    if (!scope || !/^\d+-[a-f0-9-]+$/.test(id)) throw Error('工作区已关闭')
+    if (name !== undefined && (name.split('/').some(part=>!part || part.startsWith('.') || part==='node_modules') ||
+        !(scope.files.includes(name) || scope.prefix && name.startsWith(scope.prefix)))) throw Error('文件不可预览')
+    const root = join(this.store.metadataFolder,'staging')
+    const folder = join(root,id)
+    if (!lstatSync(root).isDirectory() || !lstatSync(folder).isDirectory()) throw Error('工作区不可访问')
+    return folder
+  }
+
+  assets() {
+    const files = new Map<string,AssetFile>(this.files().map(file=>[file.name,file]))
+    for (const [staging,scope] of this.store.drafts) {
+      try {
+        const folder = this.draftFolder(staging)
+        for (const name of listFiles(folder)) {
+          if (!scope.files.includes(name) && ! (scope.prefix && name.startsWith(scope.prefix))) continue
+          const {size,mtimeMs} = statSync(localFile(folder,name))
+          if (size) files.set(name,{name,size,modified:mtimeMs,staging})
+        }
+      } catch {
+        // A worker may replace or remove a directory while we read it. Retry next poll.
+      }
+    }
+    return [...files.values()]
   }
 
   readFile(name: string) {
