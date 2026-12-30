@@ -3,11 +3,9 @@ import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync
 import {dirname, join, resolve} from 'node:path'
 import {zipSync} from 'fflate'
 import log4js from 'log4js'
-import {restoreReplies} from '../codex/transcript.ts'
 import {CodexManager} from '../codex/codexManager.ts'
 import type {Project} from '../contracts.ts'
 import {listFiles, localFile} from '../files.ts'
-import {migrateSavers} from '../migrateSavers.ts'
 import {goalBudget} from './goalBudget.ts'
 import {ProjectStore} from './projectStore.ts'
 import {startWorkflow} from './projectWorkflow.ts'
@@ -26,16 +24,6 @@ export class ManagedProject {
     mkdirSync(store.metadataFolder, {recursive: true, mode: 0o700})
     if (!lstatSync(store.metadataFolder).isDirectory()) throw Error('项目元数据目录不可访问')
     this.codex = new CodexManager(join(store.metadataFolder, 'savers'), store.gameFolder)
-    if (!state.saverIds) migrateSavers(state, store, this.codex)
-    if (!state.transcriptVersion) {
-      const runs = state.saverIds.flatMap(id => {
-        try { return this.codex.read(id)?.runs ?? [] }
-        catch { logger.warn('无法读取旧对话', id); return [] }
-      })
-      restoreReplies(state, runs)
-      state.transcriptVersion = 1
-      if (!state.busy && runs.length) store.save(state)
-    }
     if (!state.busy) return
 
     for (const task of state.tasks ?? []) {
@@ -63,7 +51,7 @@ export class ManagedProject {
   approve(version: string, model?: string) {
     this.requireIdle()
     const concept = this.state.concept
-    if (concept?.phase !== 'review' || !version || version !== concept.version || !concept.proposal) {
+    if (concept.phase !== 'review' || !version || version !== concept.version || !concept.proposal) {
       throw Error('方案已更新，请刷新后重新确认')
     }
     localFile(this.store.gameFolder, 'concept.png')
@@ -72,7 +60,7 @@ export class ManagedProject {
 
   resume(model?: string) {
     this.requireIdle()
-    if (!this.state.productionPending || this.state.concept?.phase !== 'approved') throw Error('没有待继续的制作任务')
+    if (!this.state.productionPending || this.state.concept.phase !== 'approved') throw Error('没有待继续的制作任务')
     const saved = this.store.production
     this.chat('继续制作', saved?.images ?? [], saved?.feature, {resume:true, model:model || saved?.model})
   }
@@ -80,7 +68,7 @@ export class ManagedProject {
   chat(text: string, images: string[], feature?: string, {approved=false,generateConcept=false,model,files,resume}: {approved?:boolean,generateConcept?:boolean,model?:string,files?:string[],resume?:boolean} = {}) {
     this.requireIdle()
     const concept = this.state.concept
-    const references = concept && concept.phase !== 'approved'
+    const references = concept.phase !== 'approved'
       ? [...new Set([...this.state.messages.flatMap(m => m.user ? m.images ?? [] : []), ...images])]
       : images
     const paths = references.map(name => localFile(this.store.gameFolder, name))
@@ -128,7 +116,7 @@ export class ManagedProject {
 
   saveFile(name: string, text: string) {
     this.requireIdle()
-    if (this.state.concept && this.state.concept.phase !== 'approved' && name === 'game-intro.md') {
+    if (this.state.concept.phase !== 'approved' && name === 'game-intro.md') {
       throw Error('请通过对话修改待确认的方案')
     }
     this.writeGameFile(name, text)
@@ -202,7 +190,7 @@ export class ProjectManager {
     const store = new ProjectStore(join(this.root, id))
     mkdirSync(store.folder)
     mkdirSync(store.gameFolder)
-    const state: Project = {id, name, transcriptVersion:1, concept:{phase:"research"}, saverIds: [], messages: [], busy: false, status: '', steps: [], revision: 0}
+    const state: Project = {id, name, concept:{phase:"research"}, saverIds: [], messages: [], busy: false, status: '', steps: [], revision: 0}
     store.save(state)
     this.projects.set(id, new ManagedProject(state, store))
     return state

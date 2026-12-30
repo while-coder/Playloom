@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -15,34 +15,6 @@ function setup(t) {
   const games = join(root, 'games')
   return {root, games, projects: new ProjectManager(games)}
 }
-
-test('legacy projects with the same local IDs get independent savers', t => {
-  const {games} = setup(t)
-  for (const id of ['one', 'two']) {
-    const folder = join(games, id)
-    mkdirSync(join(folder, 'game'), {recursive: true})
-    const old = join(folder, '.playloom', 'conversations')
-    mkdirSync(old, {recursive: true})
-    writeFileSync(join(old, 'plan.jsonl'), JSON.stringify({
-      type: 'start', id: 'run', taskId: 'task', kind: 'planner', title: 'plan', startedAt: 1,
-      message: {role: 'user', text: id},
-    }))
-    writeFileSync(join(folder, 'project.json'), JSON.stringify({
-      id, name: id, features: [{id: 'feature', name: 'game', thread: id, context: 0.85}],
-      tasks: [{id: 'task', conversationId: 'plan'}],
-    }))
-  }
-  const projects = new ProjectManager(games)
-  const one = projects.get('one')
-  const id = one.state.tasks[0].saverId
-  assert.equal(one.conversations(id).runs[0].messages[0].text, 'one')
-  assert.equal(projects.get('two').conversations(id), undefined)
-  assert.equal(one.conversations().length, 2)
-  assert.doesNotMatch(JSON.stringify(one.state), /thread|context|conversationId/)
-  const reopened = new ProjectManager(games).get('one')
-  assert.deepEqual(reopened.state, one.state)
-  assert.equal(reopened.conversations().length, 2)
-})
 
 test('production resumes failed parallel work without rerunning successful peers', {timeout:10000}, async t => {
   const {games,projects}=setup(t)
@@ -70,7 +42,7 @@ test('production resumes failed parallel work without rerunning successful peers
       return success({reply:'done',summary:'left finished'})
     },
   }
-  t.mock.method(project.codex,'get',()=>mockThread)
+  t.mock.method(project.codex,'get',saverId=>({...mockThread,saverId}))
   project.resume()
   while(project.state.busy)await delay(5)
   assert.deepEqual(calls,['需求分析与任务分派','需求分析与任务分派','left','right','right','right'])
@@ -81,7 +53,8 @@ test('production resumes failed parallel work without rerunning successful peers
   const resumed=new ProjectManager(games).get(id)
   calls.length=0
   let interrupt
-  t.mock.method(resumed.codex,'get',()=>({
+  t.mock.method(resumed.codex,'get',saverId=>({
+    saverId,
     async send({title,kind,cwd,prompt}){
       calls.push(title)
       if(kind==='integration'){
@@ -309,6 +282,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   delete process.env.PLAYLOOM_TEST_MODEL
   assert.deepEqual(first.state.messages[0].files,[attachment])
   assert.ok(first.conversations(first.state.agentSaverIds.research).runs[0].messages[0].text.includes(attachment))
+  const archived=first.conversations(first.state.agentSaverIds.research).runs[0].messages
+  assert.equal(archived.filter(m=>m.tool).length,3)
+  assert.equal(archived.find(m=>m.tool).tool.exitCode,1)
+  assert.equal(archived.filter(m=>m.plan).length,2)
+  assert.doesNotMatch(JSON.stringify(archived),/--token=private|"private"/)
   const messages=first.state.messages
   const group=messages.find(m=>m.tools)
   assert.deepEqual(group.tools.map(t=>t.state),['失败','完成','完成'])
@@ -385,7 +363,6 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   const feature = first.state.features[0]
   assert.notEqual(feature.saverId, feature.id)
   assert.equal(first.state.tasks[2].saverId, feature.saverId)
-  assert.equal(existsSync(join(first.store.metadataFolder, 'conversations')), false)
   const archive = join(first.store.folder, '.playloom', 'savers', feature.saverId)
   for (const file of ['info.json', 'message.jsonl']) assert.ok(existsSync(join(archive, file)))
   renameSync(first.store.folder, join(games, 'moved'))
@@ -394,19 +371,22 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(moved.state.messages.at(-1).text,'已完成修改')
   await chat(moved, 'again')
   const {runs} = moved.conversations(feature.saverId)
-  assert.equal(runs.length, 3)
+  assert.equal(runs.length, 2)
   assert.equal(runs[0].thread, runs[1].thread)
-  assert.notEqual(runs[1].thread, runs[2].thread)
-  assert.equal(moved.conversations().length,9)
-  assert.equal(moved.state.agentSaverIds.planner,agents.planner)
-  assert.equal(moved.conversations(agents.planner).runs.length,3)
+  const current=moved.state.features.find(f=>f.id===feature.id).saverId
+  assert.notEqual(current,feature.saverId)
+  assert.notEqual(runs[1].thread,moved.conversations(current).runs[0].thread)
+  assert.ok(moved.state.saverIds.includes(feature.saverId))
+  assert.ok(moved.state.saverIds.includes(current))
+  const allRuns=(project,kind)=>project.conversations().flatMap(entry=>project.conversations(entry.id).runs).filter(run=>run.kind===kind)
+  assert.equal(allRuns(moved,'planner').length,3)
   assert.equal(moved.conversations(agents.assets).runs.length,1)
   await chat(moved,'multi-task')
   const integration=moved.state.agentSaverIds.integration
   const reopened=new ProjectManager(games).get(id)
   await chat(reopened,'multi-task')
-  assert.equal(reopened.state.agentSaverIds.integration,integration)
-  assert.equal(reopened.conversations(integration).runs.length,3)
+  assert.ok(reopened.state.saverIds.includes(integration))
+  assert.equal(allRuns(reopened,'integration').length,3)
   assert.equal(new Set([...Object.values(reopened.state.agentSaverIds),...reopened.state.features.map(f=>f.saverId)]).size,10)
   assert.equal(reopened.state.tasks.some(task=>task.goal),false)
   const rejected=projects.get(projects.create('rejected').id)
@@ -454,10 +434,14 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   while(right.state.busy) await delay(5)
   assert.equal(right.state.messages.find(m=>m.tools).tools[0].state,'已停止')
   const retry = codex.get('retry')
-  retry.saver.importArchive(root, 'missing', {name:'retry', thread:'expired'})
+  const expired=retry.saver.open({id:'expired-run',taskId:'test',title:'retry',kind:'chat',startedAt:Date.now(),message:{role:'user',text:'first'}})
+  expired.append({type:'thread',thread:'expired'})
+  expired.finish('已完成')
   const retried = await retry.send('finish')
   assert.equal(retried.status, '已完成')
   assert.equal(codex.read('retry').runs.length, 2)
-  assert.doesNotMatch(readFileSync(join(games, 'moved', 'project.json'), 'utf8'), /"thread"|"context"|"conversationId"/)
+  assert.notEqual(retried.saverId,'retry')
+  assert.equal(codex.read(retried.saverId).runs[0].status,'已完成')
+  assert.doesNotMatch(readFileSync(join(games, 'moved', 'project.json'), 'utf8'), /"thread"|"context"/)
   assert.ok(moved.history().tasks.every(task => task.saverId && !task.thread))
 })

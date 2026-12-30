@@ -9,6 +9,7 @@ import ModelPicker from './ModelPicker.vue'
 import PendingFiles from './PendingFiles.vue'
 import TaskProgress from './TaskProgress.vue'
 import ChatActivity from './ChatActivity.vue'
+import ConversationDetails from './ConversationDetails.vue'
 import ConceptPanel from './ConceptPanel.vue'
 import Skills from './Skills.vue'
 const themePreference=localStorage.getItem('playloom.theme')
@@ -96,6 +97,7 @@ function assetsFor(feature:Feature){
 }
 const selected=ref(''),source=ref(''),original=ref(''),error=ref('')
 const chat=ref<HTMLElement>(),screen=ref<HTMLElement>(),frame=ref<HTMLIFrameElement>()
+const detailed=ref(false)
 const dialog=ref<HTMLDialogElement>(),title=ref('')
 const deleteDialog=ref<HTMLDialogElement>(),deletingProject=ref<ProjectSummary>(),deleteError=ref('')
 const composer=ref<HTMLTextAreaElement>(),pending=ref<{file:File,preview?:string,path?:string}[]>([])
@@ -188,13 +190,13 @@ async function sync(action='',data?:unknown){
  if(item){item.name=result.name;item.busy=result.busy}
  if(scroll)await scrollChat(id)
 }
-const defaultTitle='未命名游戏'
 async function createProject(name:string){
  const project:ProjectSummary=await api('',{name})
  list.value.push({id:project.id,name:project.name,busy:project.busy})
  return project.id
 }
 function switchProject(id:string){
+ detailed.value=false
  current=id
  if(id)location.hash=id
  else history.replaceState(history.state,'',location.pathname+location.search)
@@ -280,8 +282,6 @@ async function send(generateConcept=false){
    if(!current){
      current=await createProject(name)
      location.hash=current
-   }else if(p.value?.name===defaultTitle&&!p.value.messages.length){
-     await sync('/name',{name})
    }
    const images:string[]=[],files:string[]=[]
    uploadOwner.value=pin.value
@@ -290,7 +290,7 @@ async function send(generateConcept=false){
      if(item.preview)images.push(path)
      else files.push(path)
    }
-   if(p.value?.concept&&p.value.concept.phase!=='approved')tab.value='游戏'
+   if(p.value&&p.value.concept.phase!=='approved')tab.value='游戏'
    await sync('/chat',{text,images,files,feature:pin.value,model:model.value||undefined,generateConcept})
    draft.value='';removePending(0,pending.value.length)
  }finally{sending.value=false}
@@ -412,8 +412,13 @@ onMounted(async()=>{
 <main v-if="p" :class="{'resizing-conversation':conversationResize}"
  :style="conversationWidth===undefined?undefined:{'--conversation-width':conversationWidth+'px'}">
  <aside>
-  <div class="bar"><Sparkles class="accent"/>创作对话<i></i><button @click="showPanel('制作记录')"><Layers/>项目详情</button></div>
+  <div class="bar"><Sparkles class="accent"/>创作对话<i></i>
+   <button v-if="p.saverIds.length||p.busy||detailed" @click="detailed=!detailed" :aria-pressed="detailed">{{detailed?'返回摘要':'对话详情'}}</button>
+   <button @click="showPanel('制作记录')"><Layers/>项目详情</button>
+  </div>
   <section ref="chat">
+   <ConversationDetails v-if="detailed" :key="p.id" :project="p.id" :busy="p.busy"/>
+   <template v-else>
    <article v-if="!p.messages.length">
     <em><Spool/> Playloom</em>
     <h2>{{has('index.html')?'一起打磨「'+p.name+'」':'想做一款什么游戏？'}}</h2>
@@ -433,6 +438,7 @@ onMounted(async()=>{
    </article>
    </template>
    <button v-if="has('editor.html')" class="card" @click="customEditor"><Gamepad2/>游戏专用编辑器<i></i>↗</button>
+   </template>
   </section>
   <TaskProgress v-if="p.tasks?.length||p.status||canResume" :key="p.id" :tasks="p.tasks??[]" :status="p.status"
    :busy="!!p.busy" :can-resume="!!canResume" :sending="sending" @details="showTask" @resume="resumeProduction"/>
@@ -443,11 +449,12 @@ onMounted(async()=>{
     <button @click="assetsFor(feature)">查看资源</button>
    </div>
    <PendingFiles :items="pending" :disabled="sending" @remove="removePending"/>
-   <textarea @paste="paste" :disabled="sending" v-model="draft"  :placeholder="p.concept?.phase==='review'?'描述修改意见，发送后重新生成方案…':p.concept?.phase==='questions'?'追问选项、回复偏好或补充要求…':'描述游戏，或告诉我怎么改…'" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
+   <textarea @paste="paste" :disabled="sending" v-model="draft"  :placeholder="p.concept.phase==='review'?'描述修改意见，发送后重新生成方案…':p.concept.phase==='questions'?'追问选项、回复偏好或补充要求…':'描述游戏，或告诉我怎么改…'" @keydown.enter.exact="e=>{if(!e.isComposing){e.preventDefault();send().catch(report)}}"></textarea>
    <div class="row"><input hidden multiple ref="upload" type="file" @change="attach">
     <button title="添加素材" :disabled="p.busy||sending" @click="upload?.click()"><Paperclip/></button>
     <ModelPicker v-model="model" :models="models" :error="modelError" :disabled="sending||!!p?.busy" @retry="loadModels"/>
     <select v-model="pin" title="指定本轮维护的功能" :disabled="p.busy||sending"><option value="">自动识别</option><option v-for="f in p.features" :value="f.id">{{f.name}}</option></select>
+    <button v-if="p.saverIds.length||p.busy||detailed" class="mobile-details" title="对话详情" aria-label="对话详情" :aria-pressed="detailed" @click="detailed=!detailed"><FileText/></button>
     <button class="mobile-details" title="项目详情" aria-label="项目详情" @click="showPanel('制作记录')"><Layers/></button><i></i>
     <button v-if="p.busy" class="primary" @click="sync('/stop',{})"><Square/>停止</button>
     <button v-else class="primary round" title="发送" :disabled="!canSend" @click="send()"><ArrowUp/></button>
@@ -465,7 +472,7 @@ onMounted(async()=>{
    </template>
   </div>
   <div v-if="tab==='游戏'" class="stage" ref="screen">
-   <ConceptPanel v-if="p.concept&&p.concept.phase!=='approved'" :key="p.id+(p.concept.version||p.concept.phase)"
+   <ConceptPanel v-if="p.concept.phase!=='approved'" :key="p.id+(p.concept.version||p.concept.phase)"
     :concept="p.concept" :url="p.url" :busy="p.busy||sending" :status="p.status"
     :editing="!!draft.trim()||!!pending.length" @submit="submitConcept" @approve="approve"/>
    <iframe v-else-if="has('index.html')" ref="frame" sandbox="allow-scripts allow-same-origin allow-pointer-lock" :key="p.revision" :src="p.url" :class="{mobile}"></iframe>

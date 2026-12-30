@@ -6,6 +6,7 @@ import type {ConversationSaver} from './conversationSaver.ts'
 export type {CodexOptions} from './codexTurn.ts'
 
 interface Request extends TurnInput {
+  onSaver?: (id:string)=>void
   taskId: string
   kind: CodexRun['kind']
   title: string
@@ -16,9 +17,12 @@ export class CodexThread {
   private readonly cwd: string
   private active?: {id: string, turn: CodexTurn}
 
-  constructor(saver: ConversationSaver, cwd: string) {
+  private readonly create:()=>CodexThread
+
+  constructor(saver: ConversationSaver, cwd: string, create:()=>CodexThread) {
     this.saver = saver
     this.cwd = cwd
+    this.create = create
   }
 
   get saverId() {
@@ -46,26 +50,26 @@ export class CodexThread {
       taskId: randomUUID(), images: [], options: {},
     } : input
     try {
-      const {session, turn} = await this.run(request, false)
-      if (!session.resumedFailed || turn.stopping) return session
-      return (await this.run(request, true)).session
+      const result = await this.run(request)
+      if (result && (!result.session.resumedFailed || result.turn.stopping)) return result.session
+      const next = this.create()
+      request.onSaver?.(next.saverId)
+      const session = await next.send(request)
+      session.note = result ? '旧线程恢复失败，已新建对话' : '上下文达到 80%，已新建对话'
+      return session
     } finally {
       this.active = undefined
     }
   }
 
-  private async run(request: Request, retry: boolean) {
+  private async run(request: Request) {
     const id = randomUUID()
     const {taskId, kind, title, prompt, images} = request
-    let note = retry ? '旧线程恢复失败，已新建线程' : undefined
     const log = this.saver.open({
       id, taskId, kind, title, startedAt: Date.now(),
       message: {role: 'user', text: prompt, images: images.map(image => image.name)},
-    }, ({threadId, context}) => {
-      if (retry) return
-      if ((context ?? 0) < 0.8) return threadId
-      note = '上下文达到 80%，已新建线程'
     })
+    if (!log) return
     let session: Session | undefined
     let status = '中断'
     try {
@@ -73,7 +77,7 @@ export class CodexThread {
       this.active = {id, turn}
       session = await turn.done
       status = session.status
-      if (note) session.note = note
+      session.saverId = this.saverId
       return {session, turn}
     } catch (error) {
       status = String(error)

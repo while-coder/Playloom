@@ -19,7 +19,7 @@ const proposalSchema = object({usedSkills:strings, engine:str, reason:str, intro
 type Run = <T>(agent:ConceptAgent, title:string, cwd:string, prompt:string, options:CodexOptions, finish:(result:T)=>string)=>Promise<void>
 
 export async function prepareConcept(project:Project, base:string, generateConcept:boolean, run:Run) {
-  const concept = project.concept!
+  const concept = project.concept
   const requirements = project.messages.filter(m=>m.user).map(m=>m.text)
   const prompt = JSON.stringify({项目:project.name, 历次需求与反馈:requirements, 当前方案:concept})
   const followup = concept.phase === 'questions' && !generateConcept

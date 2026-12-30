@@ -9,18 +9,18 @@ import type {CodexConversation, CodexConversationEntry, CodexMessage, CodexRun} 
 export type CodexEvent =
   | {type: 'thread', thread: string}
   | {type: 'steer', text: string}
+  | {type: 'activity', text:string, tool?:CodexMessage['tool'], plan?:string[]}
   | {type: 'delta', id: string, text: string, phase?: CodexMessage['phase']}
   | {type: 'message', id: string, text: string, phase?: CodexMessage['phase']}
 
-type UserMessage = CodexMessage & {role: 'user'}
-type RunStart = Pick<CodexRun, 'id' | 'taskId' | 'kind' | 'title' | 'thread' | 'startedAt'>
-type Start = Omit<RunStart, 'thread'> & {message: UserMessage}
-type Finish = {type: 'finish', status: string, context?: number, finishedAt: number}
-type RunEvent = CodexEvent | Finish
+type UserMessage = Pick<CodexMessage,'text'|'images'> & {role: 'user'}
+type RunStart = Pick<CodexRun, 'id' | 'taskId' | 'kind' | 'title' | 'startedAt'>
+type Start = RunStart & {message: UserMessage}
 type AssistantEvent = Extract<CodexEvent, {type: 'delta' | 'message'}>
-type MessageEntry = (UserMessage | (AssistantEvent & {role: 'assistant'})) & {runId: string}
+type MessageEntry = (UserMessage | (AssistantEvent & {role: 'assistant'}) |
+  (Extract<CodexEvent,{type:'activity'}> & {role:'activity'})) & {runId:string}
 
-type RunInfo = Omit<RunStart, 'thread'> & {
+type RunInfo = RunStart & {
   threadId?: string
   status?: string
   finishedAt?: number
@@ -36,7 +36,6 @@ interface ConversationInfo {
   runs: RunInfo[]
 }
 
-type LegacyEntry = ({type: 'start', message: UserMessage} & RunStart) | (RunEvent & {runId: string})
 const conversationId = /^[a-z0-9-]{1,128}$/i
 const noFollow = constants.O_NOFOLLOW ?? 0
 
@@ -100,47 +99,11 @@ function* readLines<T>(content: string) {
   }
 }
 
-function runInfo({thread, ...start}: RunStart): RunInfo {
-  return {...start, threadId: thread}
-}
-
 function conversationInfo(id: string, start: RunInfo): ConversationInfo {
   return {
     id, kind: start.kind, title: start.title, threadId: start.threadId,
     createdAt: start.startedAt, updatedAt: start.startedAt, runs: [],
   }
-}
-
-function readLegacy(parent: string, id: string) {
-  const content = readText(join(parent, id + '.jsonl'))
-  if (content === undefined) return
-  let info: ConversationInfo | undefined
-  const messages: MessageEntry[] = []
-  const runs = new Map<string, RunInfo>()
-  for (const entry of readLines<LegacyEntry>(content)) {
-    if (entry.type === 'start') {
-      const {type, message, ...start} = entry
-      const run = runInfo(start)
-      info ??= conversationInfo(id, run)
-      info.runs.push(run)
-      info.title = run.title
-      info.updatedAt = run.startedAt
-      runs.set(run.id, run)
-      messages.push({...message, runId: run.id})
-      continue
-    }
-    const run = runs.get(entry.runId)
-    if (!info || !run) continue
-    if (entry.type === 'thread') {
-      info.threadId = run.threadId = entry.thread
-    } else if (entry.type === 'finish') {
-      run.status = entry.status
-      info.updatedAt = run.finishedAt = entry.finishedAt
-    } else if (entry.type === 'delta' || entry.type === 'message') {
-      messages.push({...entry, role: 'assistant'})
-    }
-  }
-  return {info, messages}
 }
 
 export class ConversationSaver {
@@ -153,29 +116,7 @@ export class ConversationSaver {
     this.root = root
   }
 
-  importArchive(source: string, oldId: string, fallback?: {
-    name: string, thread?: string, context?: number
-  }) {
-    const {id} = this
-    if (!conversationId.test(oldId)) throw Error('无效的 Codex 对话 ID')
-    const path = directory(join(this.root, id), true)!
-    const infoPath = join(path, 'info.json')
-    if (fileInfo(infoPath)) return
-    const from = directory(join(source, oldId), false)
-    const saved = from && readText(join(from, 'info.json'))
-    const legacy = saved ? undefined : readLegacy(source, oldId)
-    const info: ConversationInfo = saved ? JSON.parse(saved) : legacy?.info ?? {
-      kind: 'feature', title: fallback?.name ?? oldId, createdAt: Date.now(), updatedAt: Date.now(), runs: [],
-    }
-    info.id = id
-    info.threadId ??= fallback?.thread
-    if (fallback?.thread === info.threadId) info.context ??= fallback?.context
-    const messages = saved && from ? readText(join(from, 'message.jsonl')) : legacy?.messages.map(jsonLine).join('')
-    writeAtomic(join(path, 'message.jsonl'), messages ?? '')
-    writeAtomic(infoPath, JSON.stringify(info, null, 2) + '\n')
-  }
-
-  open(start: Start, selectThread: (state: Pick<ConversationInfo, 'threadId' | 'context'>) => string | undefined) {
+  open(start: Start) {
     const {id} = this
     const parent = directory(this.root, true)!
     const path = directory(join(parent, id), true)!
@@ -183,23 +124,18 @@ export class ConversationSaver {
     const messagePath = join(path, 'message.jsonl')
     const {message, ...metadata} = start
     const saved = readText(infoPath)
-    const legacy = saved === undefined ? readLegacy(parent, id) : undefined
-    const info: ConversationInfo = saved === undefined
-      ? legacy?.info ?? conversationInfo(id, metadata)
-      : JSON.parse(saved)
-    const threadId = selectThread(info)
+    const info: ConversationInfo = saved === undefined ? conversationInfo(id, metadata) : JSON.parse(saved)
+    if ((info.context ?? 0) >= 0.8) return
+    const threadId = info.threadId
     const run: RunInfo = {...metadata, threadId}
     fileInfo(messagePath)
-    // Publish the migrated messages before info.json, which selects the new layout on reads.
-    if (legacy?.info) writeAtomic(messagePath, legacy.messages.map(jsonLine).join(''))
 
     info.title = run.title
-    info.threadId ??= run.threadId
     info.runs.push(run)
     info.updatedAt = run.startedAt
     const saveInfo = () => writeAtomic(infoPath, JSON.stringify(info, null, 2) + '\n')
     const file = openSync(messagePath, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | noFollow, 0o600)
-    const writeMessage = (entry: MessageEntry) => writeFileSync(file, jsonLine(entry))
+    const writeMessage = (entry: MessageEntry) => writeFileSync(file, jsonLine({at:Date.now(),...entry}))
     try {
       const size = fstatSync(file).size
       if (size) {
@@ -223,6 +159,8 @@ export class ConversationSaver {
           saveInfo()
         } else if (event.type === 'steer') {
           writeMessage({role: 'user', text: event.text, runId: run.id})
+        } else if (event.type === 'activity') {
+          writeMessage({...event,role:'activity',runId:run.id})
         } else {
           writeMessage({...event, role: 'assistant', runId: run.id})
         }
@@ -243,17 +181,14 @@ export class ConversationSaver {
   static list(root: string): CodexConversationEntry[] {
     const parent = directory(root, false)
     if (!parent) return []
-    const candidates = readdirSync(parent).map(name => name.replace(/\.jsonl$/, ''))
     const entries: CodexConversationEntry[] = []
-    for (const id of new Set(candidates)) {
-      if (!conversationId.test(id)) continue
+    for (const entry of readdirSync(parent, {withFileTypes: true})) {
+      const id = entry.name
+      if (!entry.isDirectory() || !conversationId.test(id)) continue
       const path = directory(join(parent, id), false)
       const info = path && fileInfo(join(path, 'info.json'))
       if (info) {
         entries.push({id, updatedAt: Math.max(info.mtimeMs, fileInfo(join(path, 'message.jsonl'))?.mtimeMs ?? 0)})
-      } else {
-        const legacy = fileInfo(join(parent, id + '.jsonl'))
-        if (legacy) entries.push({id, updatedAt: legacy.mtimeMs})
       }
     }
     return entries.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
@@ -264,40 +199,52 @@ export class ConversationSaver {
     const parent = directory(this.root, false)
     if (!parent) return
     const path = directory(join(parent, id), false)
-    let archive: {info?: ConversationInfo, messages: Iterable<MessageEntry>} | undefined
-    if (path) {
-      const info = readText(join(path, 'info.json'))
-      if (info !== undefined) archive = {
-        info: JSON.parse(info),
-        messages: readLines<MessageEntry>(readText(join(path, 'message.jsonl')) ?? ''),
-      }
-    }
-    archive ??= readLegacy(parent, id)
-    if (!archive) return
+    if (!path) return
+    const saved = readText(join(path, 'info.json'))
+    if (saved === undefined) return
+    const info: ConversationInfo = JSON.parse(saved)
+    const content = readText(join(path, 'message.jsonl'))
 
     const runs = new Map<string, {run: CodexRun, messages: Map<string, CodexMessage>}>()
-    for (const {threadId, status, ...entry} of archive.info?.runs ?? []) {
+    for (const {threadId, status, ...entry} of info.runs) {
       const run: CodexRun = {
         ...entry, thread: threadId, status: status ?? (entry.id === activeRun ? '执行中' : '中断'), messages: [],
       }
       runs.set(run.id, {run, messages: new Map()})
     }
-    for (const entry of archive.messages) {
+    for (const entry of readLines<MessageEntry & {at:number}>(content ?? '')) {
       const saved = runs.get(entry.runId)
       if (!saved) continue
       const {run, messages} = saved
       if (entry.role === 'user') {
         const {runId, ...message} = entry
         run.messages.push(message)
+      } else if (entry.role === 'activity') {
+        const {tool,plan,text,at}=entry
+        const key=tool && 'tool:'+tool.id
+        const previous=key ? messages.get(key) : undefined
+        if(previous?.tool && tool){
+          Object.assign(previous.tool,tool)
+        }else{
+          const message:CodexMessage={role:'activity',text,at,tool,plan}
+          if(key)messages.set(key,message)
+          run.messages.push(message)
+        }
       } else if (entry.role === 'assistant') {
         let message = messages.get(entry.id)
         if (!message) {
-          message = {role: 'assistant', text: ''}
+          message = {role: 'assistant', text: '', at:entry.at}
           messages.set(entry.id, message)
           run.messages.push(message)
         }
         message.text = entry.type === 'delta' ? message.text + entry.text : entry.text
         if (entry.phase) message.phase = entry.phase
+      }
+    }
+    for(const {run} of runs.values()){
+      if(run.status==='执行中')continue
+      for(const {tool} of run.messages){
+        if(tool?.state==='执行中')tool.state=run.status==='已停止'?'已停止':'中断'
       }
     }
     return {id, runs: Array.from(runs.values(), ({run}) => run)}

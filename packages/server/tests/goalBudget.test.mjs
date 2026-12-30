@@ -19,10 +19,9 @@ test('budget defaults to null, persists and validates before saving',t=>{
  assert.equal(new ProjectManager(root).goalBudget(),null)
 })
 
-test('accept prose, optional memory and old structured handoffs',()=>{
+test('accept prose and optional memory',()=>{
  assert.equal(workReport('完成修改').reply,'完成修改')
  assert.equal(workReport('完成修改\n## 项目记忆\n关键决策：自动开火').decisions,'自动开火')
- assert.equal(workReport('{"reply":"完成","summary":"入口"}').summary,'入口')
 })
 
 test('budget and dependency pauses do not retry or mark unfinished work complete',{timeout:5000},async t=>{

@@ -11,6 +11,8 @@ export interface ToolActivity {
  label:string
  detail:string
  command?:string
+ cwd?:string
+ exitCode?:number
  output?:string
  state:'执行中'|'完成'|'失败'|'已停止'|'中断'
 }
@@ -27,6 +29,7 @@ export interface ChatMessage {
  plan?:string[]
 }
 export interface Session {
+ saverId?:string
  goalStop?:string
  searched?:boolean
  reads?:string[]
@@ -51,9 +54,8 @@ export interface Concept {
 export type ConceptAgent='research'|'design'|'illustration'
 export type ProjectAgent=ConceptAgent|'assets'|'planner'|'integration'|'review'|'polish'
 export interface Project {
- transcriptVersion?:number
  productionPending?:boolean
- concept?:Concept
+ concept:Concept
  agentSaverIds?:Partial<Record<ProjectAgent,string>>
  saverIds:string[]
  messages:Session['messages']
@@ -115,7 +117,10 @@ export interface CodexRun {
 }
 
 export interface CodexMessage {
- role:'user'|'assistant'
+ role:'user'|'assistant'|'activity'
+ at:number
+ tool?:ToolActivity
+ plan?:string[]
  text:string
  images?:string[]
  phase?:'commentary'|'final_answer'

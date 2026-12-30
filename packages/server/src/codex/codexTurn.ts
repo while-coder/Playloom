@@ -44,6 +44,7 @@ export class CodexTurn {
   private readonly skills: SkillInfo[]
   private readonly output = new Map<string, Session['messages'][number]>()
   private readonly phases = new Map<string, CodexMessage['phase']>()
+  private readonly commands = new Map<string,{id:string,type:string,command:string,cwd?:string,aggregatedOutput:string}>()
   private turn = ''
   private nextRequestId = 8
   private hasFinal = false
@@ -129,6 +130,11 @@ export class CodexTurn {
 
   private finish(status: string) {
     if (!this.session.busy) return
+    for (const item of this.commands.values()) {
+      const tool=toolActivity(item,false,this.input.cwd)
+      if(tool?.output)this.record({type:'activity',text:tool.label,tool})
+    }
+    this.commands.clear()
     clearTimeout(this.interruptTimer)
     clearTimeout(this.continuationTimer)
     this.session.busy = false
@@ -249,19 +255,32 @@ export class CodexTurn {
       session.context = params.tokenUsage.last.totalTokens / params.tokenUsage.modelContextWindow
     } else if (method === 'item/started') {
       const item = params.item
+      if(item.type==='commandExecution')this.commands.set(item.id,{...item,aggregatedOutput:''})
       if (item.type === 'agentMessage' && item.phase) this.phases.set(item.id, item.phase)
       const activity = toolActivity(item, false, this.input.cwd)
-      if (activity) this.input.onTool?.(activity)
+      if (activity) this.activity(activity)
       session.status = activity?.label || itemStatus[item.type] || '制作中'
+    } else if (method === 'item/commandExecution/outputDelta') {
+      const command=this.commands.get(params.itemId)
+      if(command)command.aggregatedOutput+=params.delta
+      return
     } else if (method === 'item/agentMessage/delta') {
       this.message({type: 'delta', id: params.itemId, text: params.delta})
     } else if (method === 'turn/plan/updated') {
       session.steps = params.plan.map((step: {status: string, step: string}) =>
         (step.status === 'completed' ? '✓ ' : step.status === 'inProgress' ? '› ' : '○ ') + step.step)
+      this.record({type:'activity',text:params.explanation || '执行计划',plan:session.steps})
     } else if (method === 'item/completed') {
       const item = params.item
+      const command=this.commands.get(item.id)
+      if(command){
+        item.command ||= command.command
+        item.aggregatedOutput ||= command.aggregatedOutput
+        this.commands.delete(item.id)
+      }
       const activity = toolActivity(item, true, this.input.cwd)
-      if (activity) this.input.onTool?.(activity)
+      if (activity) this.activity(activity)
+      if(item.type==='plan' && item.text)this.record({type:'activity',text:item.text})
       if (item.type === 'webSearch') session.searched = true
       else if (item.type === 'agentMessage') this.message({type: 'message', id: item.id, text: item.text, phase: item.phase})
       else if (item.type === 'commandExecution' && item.exitCode === 0) this.recordSkillReads(item)
@@ -280,6 +299,14 @@ export class CodexTurn {
       return
     } else return
     this.input.onChange?.(session)
+  }
+
+  private activity(tool:ToolActivity) {
+    this.record({type:'activity',text:tool.label,tool})
+    const {output}=tool
+    this.input.onTool?.(output && output.length>4096
+      ? {...tool,output:'…（仅显示末尾 4096 个字符，完整输出见对话详情）\n'+output.slice(-4096)}
+      : tool)
   }
 
   private message(event: Extract<CodexEvent, {type: 'delta' | 'message'}>) {

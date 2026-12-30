@@ -7,16 +7,6 @@ const labels = ['游戏设计','技术架构','美术规范','模块索引','关
 
 export function workReport(text:string) {
   const fields = {design:'',architecture:'',art:'',modules:'',decisions:''}
-  // Resumed threads may still use the previous report format.
-  if(text.startsWith('{')){
-    try{
-      const value=JSON.parse(text)
-      if(typeof value?.reply==='string' && value.reply.trim()){
-        for(const key of memoryKeys)if(typeof value[key]==='string')fields[key]=value[key]
-        return {...fields,reply:value.reply,summary:typeof value.summary==='string'?value.summary:value.reply.slice(0,800)}
-      }
-    }catch { /* Treat ordinary text as prose. */ }
-  }
   const section=text.split(/^#{0,6}[ \t]*项目记忆[：:]?[ \t]*\r?$/m)
   for(const line of section[1]?.split('\n')??[]){
     const match=line.match(/^\s*[-*]?\s*([^：:]+)[：:]\s*(.+)$/)

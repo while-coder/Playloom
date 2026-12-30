@@ -15,14 +15,14 @@ export class CodexManager {
     this.cwd = cwd
   }
 
-  create() {
+  create():CodexThread {
     return this.get(randomUUID())
   }
 
   get(saverId: string) {
     let thread = this.threads.get(saverId)
     if (!thread) {
-      thread = new CodexThread(new ConversationSaver(this.root, saverId), this.cwd)
+      thread = new CodexThread(new ConversationSaver(this.root, saverId), this.cwd,()=>this.create())
       this.threads.set(saverId, thread)
     }
     return thread

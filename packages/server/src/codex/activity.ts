@@ -14,6 +14,7 @@ interface Item {
   status?:string
   exitCode?:number | null
   command?:string
+  cwd?:string
   aggregatedOutput?:string
   commandActions?:{type:string, path?:string, query?:string}[]
   changes?:{path:string, kind?:{type:string}}[]
@@ -23,19 +24,19 @@ interface Item {
   path?:string
 }
 
-// Persist bounded previews only for simple commands. Do not log scripts,
-// credential-bearing invocations, environment dumps or arbitrary file bodies.
-function execution(item: Item): Pick<ToolActivity,'command'|'output'> {
-  const command = item.command?.trim().replace(/^\S*(?:bash|zsh|sh)\s+-\w*c\s+(['"])(.*)\1$/, '$2')
-  if (!command || command.length>600 || !/^[\w./:@+ ,=-]+$/.test(command)) return {}
-  const sensitive = /(?:token|secret|password|passwd|authorization|cookie|api[-_]?key|private[-_ ]key|bearer\s|\.env\b|\.ssh\b|\.npmrc|credentials|sk-[\w-]{12}|gh[pousr]_|AKIA[A-Z0-9]{16}|https?:\/\/[^\s/]+@)/i
-  if (sensitive.test(command) || /\w+=/.test(command)) return {}
-  if (!/^(?:ls|pwd|find|wc|du|stat|which|git (?:status|diff --stat|ls-files)|(?:npm|pnpm|yarn) (?:run|test|build|check)|node (?:--test|--check|--version)|tsc|vite)(?:\s|$)/.test(command)) return {}
+const sensitive = /(?:(?<!unexpected )token\b|secret\b|password|passwd|authorization|cookie|api[-_]?key|private[-_ ]key|bearer\s|\.env\b|\.ssh\b|\.npmrc|credentials|sk-[\w-]{12}|gh[pousr]_|AKIA[A-Z0-9]{16}|https?:\/\/[^\s/]+@)/i
+function sensitiveCommand(command:string) {
+  return sensitive.test(command) || /(?:^|[\s;&|'"(])(?:printenv|env\b|set\s*$)|\benv:|\bprocess\.env\b|\bos\.environ\b/i.test(command)
+}
+
+function execution(item:Item,cwd:string) {
+  const meta = {cwd:item.cwd || cwd,exitCode:item.exitCode ?? undefined}
+  const command = item.command
+  if (command && sensitiveCommand(command)) return {...meta,command:'已隐藏可能含敏感信息的命令'}
   const raw = item.aggregatedOutput
-  if (!raw) return {command}
-  if (sensitive.test(raw)) return {command,output:'已隐藏可能含敏感信息的输出'}
-  const output = raw.length>4096 ? '…（仅显示末尾 4096 个字符）\n'+raw.slice(-4096) : raw
-  return {command,output}
+  if (!raw) return command?{...meta,command}:meta
+  if (sensitive.test(raw)) return {...meta,command,output:'已隐藏可能含敏感信息的输出'}
+  return {...meta,command,output:raw}
 }
 
 export function toolActivity(item:Item, completed:boolean, cwd:string):ToolActivity | undefined {
@@ -54,7 +55,7 @@ export function toolActivity(item:Item, completed:boolean, cwd:string):ToolActiv
   const label = labels[item.type]
   let detail = ''
   if (item.type === 'commandExecution') {
-    const actions = item.commandActions?.map(action => {
+    const actions = sensitiveCommand(item.command || '') ? [] : item.commandActions?.map(action => {
       if (action.type==='read' && action.path) return '读取 '+path(action.path)
       if (action.type==='listFiles') return '列出文件 '+path(action.path || '.')
       if (action.type==='search') return '搜索 '+(action.query || action.path || '')
@@ -73,6 +74,11 @@ export function toolActivity(item:Item, completed:boolean, cwd:string):ToolActiv
   else detail = [item.server,item.tool].filter(Boolean).join(' / ')
   const failed = ['failed','declined','error','cancelled'].includes(item.status || '') ||
     (item.exitCode != null && item.exitCode !== 0)
-  return {...(item.type==='commandExecution' ? execution(item) : {}),id:item.id,label,detail:detail.length>800?detail.slice(0,800)+'…':detail,
+  const result:ToolActivity={...(item.type==='commandExecution' ? execution(item,cwd) : {}),id:item.id,label,detail,
     state:!completed?'执行中':failed?'失败':'完成'}
+  if(completed && item.type!=='commandExecution'){
+    const raw=JSON.stringify(item,null,2)
+    result.output=sensitive.test(raw)?'已隐藏可能含敏感信息的输出':raw
+  }
+  return result
 }

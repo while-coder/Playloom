@@ -2,9 +2,11 @@
 import {computed} from 'vue'
 import {Check,ChevronDown,CircleAlert,CircleMinus,Clock3,ListChecks,Terminal} from 'lucide-vue-next'
 import type {ChatMessage} from '@playloom/server/contracts'
+import {commandDisplay} from './commandDisplay'
 
-const props=defineProps<{message:ChatMessage}>()
+const props=defineProps<{message:ChatMessage,expanded?:boolean}>()
 const tools=computed(()=>props.message.tools ?? [])
+const rows=computed(()=>tools.value.map(tool=>({tool,view:tool.command?commandDisplay(tool.command):undefined})))
 const running=computed(()=>tools.value.filter(tool=>tool.state==='执行中').length)
 const failures=computed(()=>tools.value.filter(tool=>tool.state==='失败').length)
 const completed=computed(()=>props.message.plan?.filter(step=>step.startsWith('✓')).length)
@@ -18,7 +20,7 @@ const toolStates={
 </script>
 
 <template>
- <details v-if="message.tools" class="activity tool-activity">
+ <details v-if="message.tools" class="activity tool-activity" :open="expanded||undefined">
   <summary>
    <span class="tool-icon"><Terminal :size="15" aria-hidden="true"/></span>
    <span class="title" :title="message.task">{{message.task || '工具调用'}}</span>
@@ -28,18 +30,24 @@ const toolStates={
    <ChevronDown :size="15" class="arrow" aria-hidden="true"/>
   </summary>
   <ul class="items" role="list">
-   <li v-for="tool in tools" :key="tool.id" class="item" :class="toolStates[tool.state].color">
-    <component :is="toolStates[tool.state].icon" :size="14" class="state-icon" aria-hidden="true"/>
-    <span class="item-content">
-     <span class="tool-label">{{tool.label}}</span>
-     <code v-if="tool.detail">{{tool.detail.trim()}}</code>
-     <details v-if="tool.command" class="log">
-      <summary>{{tool.output?'命令和输出':'查看命令'}}</summary>
-      <pre>{{tool.command}}</pre>
-      <pre v-if="tool.output">{{tool.output}}</pre>
-     </details>
-    </span>
-    <span class="state">{{tool.state}}</span>
+   <li v-for="{tool,view} in rows" :key="tool.id" :class="toolStates[tool.state].color">
+    <component :is="view||tool.output||tool.cwd?'details':'div'" class="log">
+     <component :is="view||tool.output||tool.cwd?'summary':'div'" class="item">
+      <component :is="toolStates[tool.state].icon" :size="14" class="state-icon" aria-hidden="true"/>
+      <code v-if="view" class="preview" :title="view.first">{{view.first}}</code>
+      <span v-else class="item-content"><span class="tool-label">{{tool.label}}</span><code>{{tool.detail.trim()}}</code></span>
+      <span class="state"><small v-if="view && view.count>1">{{view.count}} 行</small>{{tool.state}}<ChevronDown v-if="view||tool.output||tool.cwd" :size="13"/></span>
+     </component>
+     <div v-if="view||tool.output||tool.cwd" class="body">
+      <div v-if="tool.cwd">工作目录　<code>{{tool.cwd}}</code></div>
+      <div v-if="tool.exitCode!=null">退出码　<code class="state">{{tool.exitCode}}</code></div>
+      <template v-if="view">{{view.shell?view.shell+' 脚本':'命令'}}<pre tabindex="0">{{view.script}}</pre></template>
+      <details v-if="tool.output" :open="tool.state==='失败'||undefined">
+       <summary>执行输出</summary><pre tabindex="0">{{tool.output}}</pre>
+      </details>
+      <details v-if="view?.shell"><summary>原始命令</summary><pre tabindex="0">{{tool.command}}</pre></details>
+     </div>
+    </component>
    </li>
   </ul>
  </details>
@@ -68,7 +76,7 @@ summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border
 [open] .arrow{transform:rotate(180deg)}
 .items{margin:0;padding:0;list-style:none;max-height:300px;overflow:auto;scrollbar-width:thin}
 .item{display:grid;grid-template-columns:15px minmax(0,1fr) auto;align-items:start;gap:8px;padding:7px 10px;border-top:1px solid var(--line)}
-.item.failed{background:color-mix(in srgb,var(--danger) 5%,var(--surface))}
+.failed .item{background:color-mix(in srgb,var(--danger) 5%,var(--surface))}
 .item-content{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:8px}
 .tool-label{color:var(--text);font-weight:500}
 code{min-width:0;font-size:11px;white-space:pre-wrap}
@@ -82,7 +90,13 @@ code{min-width:0;font-size:11px;white-space:pre-wrap}
 .plan .row{margin-bottom:6px;color:var(--muted)}
 .plan svg{color:var(--accent)}
 .live{color:var(--success)}
-.log{width:100%;min-width:0;margin:3px 0 0;padding:0;border:0;border-radius:4px;background:none;max-height:none}
-.log summary{color:var(--accent)}
+.log,.body details{margin:0;padding:0;border:0;border-radius:0;background:none;max-height:none}
+.preview{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--text)}
+.item{list-style:none}
+.item .state{display:flex;align-items:center;gap:5px}
+.state small{font-size:11px;color:var(--soft)}
+.log[open]>.item .state svg{transform:rotate(180deg)}
+.body{padding:0 10px 8px 32px;line-height:1.9}
+.body summary{color:var(--accent)}
 .log pre{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);padding:8px;border-radius:6px;margin:5px 0}
 </style>
