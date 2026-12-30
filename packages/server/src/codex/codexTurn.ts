@@ -19,6 +19,7 @@ export interface CodexOptions {
 
 export interface TurnInput {
   cwd: string
+  outputRef?: {outputSaver:string,outputRun:string}
   prompt: string
   images: {path: string, name: string}[]
   options: CodexOptions
@@ -69,7 +70,7 @@ export class CodexTurn {
     const child = this.child
     let stderr = ''
 
-    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-500) })
+    child.stderr.on('data', chunk => { stderr += chunk })
     child.on('error', error => this.finish(error.message))
     child.stdin.on('error', error => this.finish(error.message))
     this.done = new Promise(resolve => {
@@ -234,7 +235,7 @@ export class CodexTurn {
       const status = result.goal?.status
       if (status === 'active') {
         // App Server schedules the next turn while a goal is active.
-        if (!this.turn) this.continuationTimer = setTimeout(() => this.finish('Goal 未自动续执行，请重试'), 30000)
+        if (!this.turn) this.continuationTimer = setTimeout(() => this.finish('Goal 未自动续执行，请重试'), 120000)
       } else if (status === 'complete') {
         if (!this.input.options.schema && this.hasFinal) {
           this.finish('已完成')
@@ -308,7 +309,7 @@ export class CodexTurn {
     this.record({type:'activity',text:tool.label,tool})
     const {output}=tool
     this.input.onTool?.(output && output.length>4096
-      ? {...tool,output:'…（仅显示末尾 4096 个字符，完整输出见对话详情）\n'+output.slice(-4096)}
+      ? {...tool,...this.input.outputRef,output:'…（仅显示末尾 4096 个字符）\n'+output.slice(-4096)}
       : tool)
   }
 

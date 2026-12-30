@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ref,computed,nextTick,onMounted,getCurrentInstance} from 'vue'
 import {Settings,Spool,Layers,Plus,ArrowUp,Square,Paperclip,Download,Monitor,Smartphone,Maximize,RefreshCw,FileText,Gamepad2,Code2,FolderOpen,X,Save,Box,Sparkles,Pencil,PanelLeft,SunMoon,Trash2} from 'lucide-vue-next'
-import type {Project,Task,Feature} from '@playloom/server/contracts'
+import type {Project,Task,Feature,ProductionLimits} from '@playloom/server/contracts'
 import {inspire,polish} from './inspiration'
 import {Lightbulb,Undo2} from 'lucide-vue-next'
 import {gameTitle} from './gameTitle'
@@ -9,7 +9,6 @@ import ModelPicker from './ModelPicker.vue'
 import PendingFiles from './PendingFiles.vue'
 import TaskProgress from './TaskProgress.vue'
 import ChatActivity from './ChatActivity.vue'
-import ConversationDetails from './ConversationDetails.vue'
 import ConceptPanel from './ConceptPanel.vue'
 import Skills from './Skills.vue'
 const themePreference=localStorage.getItem('playloom.theme')
@@ -97,7 +96,6 @@ function assetsFor(feature:Feature){
 }
 const selected=ref(''),source=ref(''),original=ref(''),error=ref('')
 const chat=ref<HTMLElement>(),screen=ref<HTMLElement>(),frame=ref<HTMLIFrameElement>()
-const detailed=ref(false)
 const dialog=ref<HTMLDialogElement>(),title=ref('')
 const deleteDialog=ref<HTMLDialogElement>(),deletingProject=ref<ProjectSummary>(),deleteError=ref('')
 const composer=ref<HTMLTextAreaElement>(),pending=ref<{file:File,preview?:string,path?:string}[]>([])
@@ -148,9 +146,14 @@ async function api(path='',data?:unknown){
  return res.json()
 }
 const settingsDialog=ref<HTMLDialogElement>()
+const limits=ref<ProductionLimits>()
+let defaultLimits:ProductionLimits
 const budget=ref(''),budgetError=ref(''),savingBudget=ref(false)
 async function openSettings(){
- const {tokenBudget}=await api('goal-budget')
+ const settings=await api('goal-budget')
+ const {tokenBudget}=settings
+ limits.value=settings.limits
+ defaultLimits=settings.defaults
  budget.value=tokenBudget?.toString()??''
  budgetError.value=''
  settingsDialog.value?.showModal()
@@ -164,10 +167,14 @@ async function saveSettings(){
  }
  savingBudget.value=true
  try{
-   await api('goal-budget',{tokenBudget:raw?Number(raw):null})
+   await api('goal-budget',{tokenBudget:raw?Number(raw):null,limits:limits.value})
    settingsDialog.value?.close()
  }catch(e){budgetError.value=String(e)}
  finally{savingBudget.value=false}
+}
+function screenshotTitle(name:string){
+ return name.replace('.png','').replace('opening','开场').replace('gameplay','玩法').replace('step','步骤')
+   .replace('desktop','桌面').replace('portrait','手机竖屏').replace('landscape','手机横屏').replace('tablet','平板')
 }
 function report(e:unknown){error.value=String(e)}
 getCurrentInstance()!.appContext.config.errorHandler=report
@@ -196,7 +203,6 @@ async function createProject(name:string){
  return project.id
 }
 function switchProject(id:string){
- detailed.value=false
  current=id
  if(id)location.hash=id
  else history.replaceState(history.state,'',location.pathname+location.search)
@@ -413,12 +419,9 @@ onMounted(async()=>{
  :style="conversationWidth===undefined?undefined:{'--conversation-width':conversationWidth+'px'}">
  <aside>
   <div class="bar"><Sparkles class="accent"/>创作对话<i></i>
-   <button v-if="p.saverIds.length||p.busy||detailed" @click="detailed=!detailed" :aria-pressed="detailed">{{detailed?'返回摘要':'对话详情'}}</button>
    <button @click="showPanel('制作记录')"><Layers/>项目详情</button>
   </div>
   <section ref="chat">
-   <ConversationDetails v-if="detailed" :key="p.id" :project="p.id" :busy="p.busy"/>
-   <template v-else>
    <article v-if="!p.messages.length">
     <em><Spool/> Playloom</em>
     <h2>{{has('index.html')?'一起打磨「'+p.name+'」':'想做一款什么游戏？'}}</h2>
@@ -428,7 +431,7 @@ onMounted(async()=>{
     <button v-if="!has('editor.html') && has('config.json')" class="card" @click="edit('config.json')"><Code2/>玩法参数<i></i>↗</button>
    </article>
    <template v-for="(m,index) in chatMessages" :key="index">
-   <ChatActivity v-if="m.tools || m.plan" :message="m"/>
+   <ChatActivity v-if="m.tools || m.plan" :message="m" :project="p.id"/>
    <article v-else :class="{user:m.user}">
     <em v-if="!m.user"><Spool/> {{m.task?'Codex · '+m.task:'Playloom'}}
      <small v-if="m.phase" class="phase">{{m.retry?'重试 '+m.retry:''}}{{m.phase==='final_answer'?' 回复':''}}</small>
@@ -438,7 +441,6 @@ onMounted(async()=>{
    </article>
    </template>
    <button v-if="has('editor.html')" class="card" @click="customEditor"><Gamepad2/>游戏专用编辑器<i></i>↗</button>
-   </template>
   </section>
   <TaskProgress v-if="p.tasks?.length||p.status||canResume" :key="p.id" :tasks="p.tasks??[]" :status="p.status"
    :busy="!!p.busy" :can-resume="!!canResume" :sending="sending" @details="showTask" @resume="resumeProduction"/>
@@ -454,7 +456,6 @@ onMounted(async()=>{
     <button title="添加素材" :disabled="p.busy||sending" @click="upload?.click()"><Paperclip/></button>
     <ModelPicker v-model="model" :models="models" :error="modelError" :disabled="sending||!!p?.busy" @retry="loadModels"/>
     <select v-model="pin" title="指定本轮维护的功能" :disabled="p.busy||sending"><option value="">自动识别</option><option v-for="f in p.features" :value="f.id">{{f.name}}</option></select>
-    <button v-if="p.saverIds.length||p.busy||detailed" class="mobile-details" title="对话详情" aria-label="对话详情" :aria-pressed="detailed" @click="detailed=!detailed"><FileText/></button>
     <button class="mobile-details" title="项目详情" aria-label="项目详情" @click="showPanel('制作记录')"><Layers/></button><i></i>
     <button v-if="p.busy" class="primary" @click="sync('/stop',{})"><Square/>停止</button>
     <button v-else class="primary round" title="发送" :disabled="!canSend" @click="send()"><ArrowUp/></button>
@@ -528,12 +529,12 @@ onMounted(async()=>{
  </template>
  <template v-else>
   <section v-for="task in displayedTasks" :key="task.id">
-   <small>{{new Date(Number(task.id.split('-')[0])).toLocaleString()}} · {{task.feature||'项目'}} · {{task.state}}<span v-if="task.retries"> · 重试 {{task.retries}}/2</span></small>
+   <small>{{new Date(Number(task.id.split('-')[0])).toLocaleString()}} · {{task.feature||'项目'}} · {{task.state}}<span v-if="task.retries"> · 重试 {{task.retries}} 次</span></small>
    <h3>{{task.title}}</h3>
    <small v-if="task.goal">Goal · {{task.goal}}</small>
    <p>{{task.reply||task.status}}</p>
-   <div class="row" v-if="task.screenshots?.length">
-    <a v-for="name in task.screenshots" :key="name" :href="'/api/'+p.id+'/reviews/'+task.id+'/'+name" target="_blank" rel="noopener">{{name==='opening.png'?'开场截图':'操作后截图'}} ↗</a>
+   <div class="row" style="flex-wrap:wrap" v-if="task.screenshots?.length">
+    <a v-for="name in task.screenshots" :key="name" :href="'/api/'+p.id+'/reviews/'+task.id+'/'+name" target="_blank" rel="noopener">{{screenshotTitle(name)}} ↗</a>
    </div>
    <details v-if="task.available||task.steps.length||task.note||task.saverId">
    <summary>执行详情</summary>
@@ -552,11 +553,20 @@ onMounted(async()=>{
 <dialog ref="settingsDialog" class="budget-dialog" aria-labelledby="settings-title">
  <form @submit.prevent="saveSettings">
   <h2 id="settings-title">设置</h2>
+  <template v-if="limits">
+   <label for="parallelism">每个项目的最大并行任务数</label>
+   <input id="parallelism" v-model.number="limits.parallelism" type="number" min="1" required>
+   <label for="retries">每项任务的自动重试次数</label>
+   <input id="retries" v-model.number="limits.retries" type="number" min="0" required>
+   <label for="polish">每次制作的自动打磨轮数</label>
+   <input id="polish" v-model.number="limits.polish" type="number" min="0" required>
+   <small>开始或继续制作时生效。重试或打磨填 0 可关闭对应步骤。</small>
+  </template>
   <label for="goal-budget">每个 Goal 的 Token 上限</label>
   <input id="goal-budget" v-model="budget" inputmode="numeric" placeholder="不限（默认）" aria-describedby="budget-hint" @input="budgetError=''">
   <small id="budget-hint">适用于所有项目新启动的 Goal。留空时 Playloom 不设上限，仍受账户额度限制。达到上限后暂停，可调整预算再继续制作。</small>
   <p v-if="budgetError" role="alert" class="delete-error">{{budgetError}}</p>
-  <div class="row"><button type="button" :disabled="savingBudget" @click="budget='';budgetError=''">恢复默认</button><i></i>
+  <div class="row"><button type="button" :disabled="savingBudget" @click="limits={...defaultLimits};budget='';budgetError=''">恢复默认</button><i></i>
    <button type="button" :disabled="savingBudget" @click="settingsDialog?.close()">取消</button>
    <button class="primary" :disabled="savingBudget">保存</button>
   </div>

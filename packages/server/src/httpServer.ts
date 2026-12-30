@@ -108,7 +108,7 @@ export class PlayloomServer {
     const data = post && action !== 'upload' ? JSON.parse((await body(req)).toString()) : {}
     if (id === 'goal-budget' && action === undefined) {
       if (post && data.tokenBudget===undefined) throw Error('缺少 Goal 预算')
-      res.end(JSON.stringify({tokenBudget:this.projects.goalBudget(data.tokenBudget)}))
+      res.end(JSON.stringify(this.projects.settings(data.tokenBudget,data.limits)))
       return
     }
     if (id === 'skills' || action === 'skills') {
@@ -145,7 +145,7 @@ export class PlayloomServer {
           return
         } else if (action === 'save') project.saveFile(data.path, data.text)
       }
-    } else if (action === 'reviews' && extra.length === 1 && /^\d+-[a-f0-9-]+$/.test(saverId) && /^(opening|gameplay)\.png$/.test(extra[0])) {
+    } else if (action === 'reviews' && extra.length === 1 && /^\d+-[a-f0-9-]+$/.test(saverId) && /^(?:desktop|portrait|landscape|tablet)-\d+-(?:opening|gameplay|step-\d+)\.png$/.test(extra[0])) {
       serve(res, project.store.metadataFolder, 'reviews/' + saverId + '/' + extra[0])
       return
     } else if (action === 'progress') {
@@ -155,6 +155,13 @@ export class PlayloomServer {
       res.end(JSON.stringify(project.history()))
       return
     } else if (req.method === 'GET' && action === 'conversations') {
+      if(extra[0]==='output' && extra.length===3){
+        const run=project.codex.read(saverId)?.runs.find(entry=>entry.id===extra[1])
+        const output=run?.messages.find(message=>message.tool?.id===extra[2])?.tool?.output
+        if(output===undefined)throw Error('未找到对应的命令输出')
+        res.end(JSON.stringify(output))
+        return
+      }
       if (extra.length) throw Error('无效的 Codex 存档路径')
       const result = project.conversations(saverId)
       if (!result) res.statusCode = 404

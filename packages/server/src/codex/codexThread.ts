@@ -73,7 +73,7 @@ export class CodexThread {
     let session: Session | undefined
     let status = '中断'
     try {
-      const turn = new CodexTurn(request, log.threadId, log.append)
+      const turn = new CodexTurn({...request,outputRef:{outputSaver:this.saverId,outputRun:id}}, log.threadId, log.append)
       this.active = {id, turn}
       session = await turn.done
       status = session.status

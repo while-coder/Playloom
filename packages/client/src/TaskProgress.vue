@@ -7,9 +7,9 @@ const props=defineProps<{tasks:Task[],status?:string,busy:boolean,canResume:bool
 defineEmits<{details:[id:string],resume:[]}>()
 const expanded=ref(true)
 const list=ref<HTMLOListElement>()
-const completed=computed(()=>props.tasks.filter(t=>t.state==='完成').length)
+const completed=computed(()=>props.tasks.filter(t=>t.state==='完成'||t.state==='已跳过').length)
 const current=computed(()=>props.tasks.find(t=>t.state==='执行中'))
-const icons={完成:CircleCheck,执行中:LoaderCircle,等待:Circle,失败:CircleAlert,中断:CircleAlert,已停止:CirclePause}
+const icons={完成:CircleCheck,执行中:LoaderCircle,等待:Circle,失败:CircleAlert,中断:CircleAlert,已停止:CirclePause,已跳过:CirclePause}
 
 watch([list,expanded,()=>current.value?.id],()=>{
  if(expanded.value)list.value?.querySelector('[aria-current="step"]')?.scrollIntoView({block:'nearest'})
@@ -33,11 +33,11 @@ watch([list,expanded,()=>current.value?.id],()=>{
     <button :data-state="task.state" :title="task.title+' · '+task.state+'，查看详情'" @click="$emit('details',task.id)">
      <span class="copy">
       <span class="title">{{index+1}}. {{task.title}}</span>
-      <small v-if="task.state==='执行中'"><template v-if="task.retries">重试 {{task.retries}}/2 · </template>{{task.status}}
+      <small v-if="task.state==='执行中'"><template v-if="task.retries">重试 {{task.retries}} 次 · </template>{{task.status}}
        <span v-for="step in task.steps.filter(s=>s.startsWith('›'))">{{step}}</span>
       </small>
      </span>
-     <small v-if="['失败','中断','已停止'].includes(task.state)">{{task.state}}</small>
+     <small v-if="['失败','中断','已停止','已跳过'].includes(task.state)">{{task.state}}</small>
      <component :is="icons[task.state]" role="img" :aria-label="task.state"/>
     </button>
    </li>

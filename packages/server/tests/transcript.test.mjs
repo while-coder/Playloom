@@ -6,7 +6,6 @@ import {join} from 'node:path'
 import {ProjectManager} from '../src/project/projectManager.ts'
 import {toolActivity} from '../src/codex/activity.ts'
 import {commandDisplay} from '../../client/src/commandDisplay.ts'
-import {conversationTimeline} from '../../client/src/conversationTimeline.ts'
 import {replyText} from '../src/codex/transcript.ts'
 
 test('extracts replies from current structured responses',()=>{
@@ -27,7 +26,7 @@ test('command records preserve shell invocations and output but omit secrets',()
  assert.equal(preview('node --check game.js','SyntaxError: Unexpected token }').output,'SyntaxError: Unexpected token }')
 })
 
-test('conversation details merge parallel savers, tool updates and streamed text after restart',t=>{
+test('parallel savers preserve tool updates and streamed text after restart',t=>{
  const root=mkdtempSync(join(tmpdir(),'playloom-trace-'))
  t.after(()=>rmSync(root,{recursive:true,force:true}))
  const projects=new ProjectManager(root)
@@ -47,10 +46,12 @@ test('conversation details merge parallel savers, tool updates and streamed text
  a.finish('已完成')
  b.finish('已完成')
  const reopened=new ProjectManager(root).get(id)
- const rows=conversationTimeline(reopened.conversations().map(c=>reopened.conversations(c.id)))
- assert.deepEqual(rows.map(r=>r.message.text),['a','b','执行命令','{"reply":"full"}','已完成','已完成'])
- assert.equal(rows[2].message.tool.output,output)
- assert.equal(rows[2].message.tool.exitCode,1)
+ const runs=reopened.conversations().flatMap(c=>reopened.conversations(c.id).runs)
+ assert.deepEqual(runs.map(run=>run.status),['已完成','已完成'])
+ const messages=runs.flatMap(run=>run.messages).sort((a,b)=>a.at-b.at)
+ assert.deepEqual(messages.map(m=>m.text),['a','b','执行命令','{"reply":"full"}'])
+ assert.equal(messages[2].tool.output,output)
+ assert.equal(messages[2].tool.exitCode,1)
 })
 
 test('PowerShell scripts show their first line, directory, exit code and error',()=>{

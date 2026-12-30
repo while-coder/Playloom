@@ -14,5 +14,5 @@ export function workReport(text:string) {
     const key=memoryKeys[labels.indexOf(match[1].trim())]
     if(key)fields[key]=match[2].trim()
   }
-  return {...fields,reply:text,summary:section[0].trim().slice(0,800)}
+  return {...fields,reply:text,summary:section[0].trim()}
 }

@@ -31,7 +31,8 @@ test('budget and dependency pauses do not retry or mark unfinished work complete
  const p=projects.get(projects.create('game').id)
  Object.assign(p.state,{concept:{phase:'approved'},productionPending:true})
  const calls=[]
- t.mock.method(p.codex,'get',()=>({async send({options}){
+ t.mock.method(p.codex,'get',saverId=>({saverId,async send({options,kind}){
+   if(kind==='planner')return {status:'已完成',steps:[],messages:[{text:JSON.stringify({tasks:[{kind:'feature',feature:'核心玩法',title:'任务',instruction:'制作',files:[],stage:1}]})}]}
    calls.push(options.tokenBudget)
    return {goalStop:calls.length===1?'budgetLimited':'blocked',status:'未完成',steps:[],messages:[{text:'还有工作'}]}
  }}))
@@ -41,8 +42,8 @@ test('budget and dependency pauses do not retry or mark unfinished work complete
    while(p.state.busy)await delay(5)
    assert.equal(p.state.status,'制作暂停')
    assert.equal(p.state.productionPending,true)
-   assert.equal(p.state.tasks[0].state,'已停止')
-   assert.equal(p.state.tasks[0].retries,undefined)
+   assert.equal(p.state.tasks[1].state,'已停止')
+   assert.equal(p.state.tasks[1].retries,undefined)
  }
  assert.deepEqual(calls,[1000,null])
 })

@@ -60,7 +60,7 @@ function queryModels():Promise<Model[]> {
       send({id:2,method:'model/list',params:{cursor}})
     }
     let stderr=''
-    child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-500)})
+    child.stderr.on('data',chunk=>{stderr+=chunk})
     child.on('error',(error:NodeJS.ErrnoException)=>finish(error.code==='ENOENT'?Error('找不到 Codex CLI，请检查安装路径和 PATH'):error))
     child.stdin.on('error',error=>void useCache(error))
     child.on('close',()=>{if(!done)void useCache(Error(stderr.trim()||'Codex 模型服务已退出'))})

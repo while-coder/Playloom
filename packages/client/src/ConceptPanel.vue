@@ -5,7 +5,7 @@ import type {Concept} from '@playloom/server/contracts'
 const props=defineProps<{concept:Concept,url:string,busy:boolean,status:string,editing:boolean}>()
 const emit=defineEmits<{submit:[text:string,generateConcept?:boolean],approve:[version:string]}>()
 const choices=ref<string[][]>([])
-const loaded=ref(false)
+const loaded=ref(0)
 const failed=ref(false)
 watch(()=>JSON.stringify(props.concept.questions),()=>{choices.value=[]})
 function toggleChoice(index:number,option:string,multiple?:boolean){
@@ -55,13 +55,13 @@ function answer(){
    <template v-else-if="concept.proposal && concept.version">
     <h2>游戏方案 · {{concept.proposal.engine}}</h2>
     <p>{{concept.proposal.reason}}</p>
-    <img :src="url+'concept.png?v='+concept.version" alt="游戏效果图" @load="loaded=true" @error="failed=true">
+    <img v-for="(file,i) in concept.illustrations" :key="file" :src="url+file+'?v='+concept.version" :alt="'游戏效果图 '+(i+1)" @load="loaded++" @error="failed=true">
     <p v-if="failed">效果图加载失败，请重新生成。</p>
     <h3>游戏介绍</h3><p>{{concept.proposal.introduction}}</p>
     <h3>画面设计</h3><p>{{concept.proposal.visual}}</p>
     <h3>资源计划</h3><p>{{concept.proposal.assets}}</p>
     <div class="row">
-     <button class="primary" :disabled="!loaded||editing" @click="emit('approve',concept.version)">确认并开始制作</button>
+     <button class="primary" :disabled="!loaded||failed||loaded!==concept.illustrations?.length||editing" @click="emit('approve',concept.version)">确认并开始制作</button>
      <button @click="emit('submit',editing?'请按补充意见重新生成方案和效果图。':'保留核心需求，换一种方案重新生成介绍与效果图。')">重新生成</button>
      <a :href="url+'game-intro.md'" target="_blank" rel="noreferrer">查看文档 ↗</a>
     </div>

@@ -20,17 +20,15 @@ test('production resumes failed parallel work without rerunning successful peers
   const {games,projects}=setup(t)
   const id=projects.create('resume').id
   const project=projects.get(id)
-  const assets={id:'assets',title:'制作游戏资源',reply:'资源交接：sprite.png',state:'完成',files:['sprite.png'],steps:[]}
-  Object.assign(project.state,{concept:{phase:'approved'},productionPending:true,tasks:[assets]})
+  Object.assign(project.state,{concept:{phase:'approved'},productionPending:true})
   const calls=[]
-  const assignment=name=>({feature:name,title:name,instruction:'build '+name,files:[name+'.js'],stage:1})
+  const assignment=name=>({kind:'feature',feature:name,title:name,instruction:'build '+name,files:[name+'.js'],stage:1})
   const success=value=>({status:'已完成',messages:[{text:JSON.stringify(value)}],steps:[]})
   const mockThread={
     async send({kind,title,prompt,cwd,options}){
       calls.push(title)
       if(kind==='planner'){
         assert.equal(options.goal,undefined)
-        assert.match(prompt,/资源交接：sprite.png/)
         if(calls.length===1)return success({tasks:[]})
         return success({tasks:[assignment('left'),assignment('right')]})
       }
@@ -45,10 +43,10 @@ test('production resumes failed parallel work without rerunning successful peers
   t.mock.method(project.codex,'get',saverId=>({...mockThread,saverId}))
   project.resume()
   while(project.state.busy)await delay(5)
-  assert.deepEqual(calls,['需求分析与任务分派','需求分析与任务分派','left','right','right','right'])
-  assert.deepEqual(project.state.messages.filter(m=>m.phase==='retry' && m.task==='right').map(m=>m.retry),[1,2])
-  assert.equal(project.state.tasks[1].retries,1)
-  assert.equal(project.state.tasks[1].state,'完成')
+  assert.deepEqual(calls,['需求分析与任务分派','需求分析与任务分派','left','right','right','right','right'])
+  assert.deepEqual(project.state.messages.filter(m=>m.phase==='retry' && m.task==='right').map(m=>m.retry),[1,2,3])
+  assert.equal(project.state.tasks[0].retries,1)
+  assert.equal(project.state.tasks[0].state,'完成')
   assert.equal(existsSync(join(project.store.gameFolder,'left.js')),false)
   const resumed=new ProjectManager(games).get(id)
   calls.length=0
@@ -93,7 +91,7 @@ test('workflows link savers across restarts and moves', {timeout: 60000}, async 
   t.after(() => {mock.mock.restore(); syncBuiltinESMExports()})
   writeFileSync(fixture, `
 const send = msg => console.log(JSON.stringify(msg))
-const assignment = {feature:'game',title:'work',instruction:'build',files:[],stage:1}
+const assignment = {kind:'feature',feature:'game',title:'work',instruction:'build',files:[],stage:1}
 let thread, goal, resumed, sandbox, continued=false
 require('node:readline').createInterface({input:process.stdin}).on('line', async line => {
   const {id,method,params} = JSON.parse(line)
@@ -127,6 +125,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   if (method==='thread/goal/set') {
     if(params.tokenBudget!==(params.objective==='limited'?12345:null))throw Error('wrong budget')
     goal=params
+    if(goal.objective.startsWith('角色资源')){
+      const fs=require('node:fs')
+      fs.mkdirSync('assets',{recursive:true})
+      fs.writeFileSync('assets/hero.png','hero')
+    }
     send({id,result:{goal}})
     send({method:'turn/completed',params:{turn:{id:'work',status:'completed'}}})
     return
@@ -184,6 +187,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
       schema?.engine ? {engine:'Phaser',reason:'2D',introduction:'跳跃',assets:'精灵',visual:'剪纸'} :
       schema?.note ? {files:[],note:'绘制'} : plan ? {tasks:[assignment],answer:''} : {summary:'ok',reply:'done'}
     if(plan && goal)throw Error('planner must use direct structured output')
+    if(plan && params.input[0].text.includes('必须安排 feature'))value.tasks.unshift({kind:'resource',feature:'美术',title:'角色资源',instruction:'hero',files:['assets/hero.png'],stage:0})
     if(plan && process.env.PLAYLOOM_EMPTY_PLAN)value.tasks=[]
     if (schema?.questions && schema.reply) {
       value.reply = '已补充平板选项。'
@@ -347,16 +351,17 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.equal(first.state.status,'已完成',JSON.stringify(first.state.messages))
   assert.equal(first.state.concept.phase,'approved')
   assert.throws(() => first.approve(reopenedProject.state.concept.version), /方案已更新/)
-  assert.equal(first.state.tasks[0].title,'制作游戏资源')
+  assert.equal(first.state.tasks[0].title,'需求分析与任务分派')
+  assert.equal(first.readFile('assets/hero.png'),'hero')
   assert.equal(first.state.productionPending,false)
   assert.equal(first.conversations(agents.review).runs.length,2)
   assert.equal(first.conversations(agents.polish).runs.length,1)
   assert.equal(first.state.tasks[2].reply,'已完成实际开发')
-  assert.equal(first.state.tasks[1].goal,undefined)
+  assert.equal(first.state.tasks[0].goal,undefined)
   assert.equal(first.state.tasks.filter(t=>t.goal).length,4)
   assert.throws(()=>first.resume(),/没有待继续/)
   const check=first.state.tasks.at(-1)
-  assert.deepEqual(check.screenshots,['opening.png','gameplay.png'])
+  assert.deepEqual(check.screenshots,['desktop-1-opening.png','desktop-1-gameplay.png'])
   const server=new PlayloomServer(projects,root).start(0)
   await new Promise(resolve=>server.once('listening',resolve))
   try{
@@ -387,15 +392,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
   assert.ok(moved.state.saverIds.includes(current))
   const allRuns=(project,kind)=>project.conversations().flatMap(entry=>project.conversations(entry.id).runs).filter(run=>run.kind===kind)
   assert.equal(allRuns(moved,'planner').length,3)
-  assert.equal(moved.conversations(agents.assets).runs.length,1)
+  assert.equal(allRuns(moved,'assets').length,1)
   await chat(moved,'multi-task')
   const integration=moved.state.agentSaverIds.integration
   const reopened=new ProjectManager(games).get(id)
   await chat(reopened,'multi-task')
   assert.ok(reopened.state.saverIds.includes(integration))
   assert.equal(allRuns(reopened,'integration').length,3)
-  assert.equal(new Set([...Object.values(reopened.state.agentSaverIds),...reopened.state.features.map(f=>f.saverId)]).size,10)
+  assert.equal(new Set([...Object.values(reopened.state.agentSaverIds),...reopened.state.features.map(f=>f.saverId)]).size,9)
   assert.equal(reopened.state.tasks.some(task=>task.goal),false)
+  projects.settings(null,{parallelism:2,retries:2,polish:2})
   const rejected=projects.get(projects.create('rejected').id)
   rejected.chat('build',[])
   await settle(rejected,'questions')
@@ -419,7 +425,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
     while(resumed.state.busy)await delay(10)
     assert.equal(resumed.state.status,'任务失败')
     assert.match(resumed.state.messages.at(-1).text,/审核仍未通过/)
-    assert.equal(resumed.conversations(resumed.state.agentSaverIds.assets).runs.length,1)
+    assert.equal(allRuns(resumed,'assets').length,1)
     assert.equal(resumed.conversations(resumed.state.agentSaverIds.polish).runs.length,2)
     assert.equal(resumed.conversations(resumed.state.agentSaverIds.review).runs.length,3)
   }finally{

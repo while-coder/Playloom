@@ -6,7 +6,8 @@ import log4js from 'log4js'
 import {CodexManager} from '../codex/codexManager.ts'
 import type {Project} from '../contracts.ts'
 import {listFiles, localFile} from '../files.ts'
-import {goalBudget} from './goalBudget.ts'
+import {goalBudget,productionLimits,defaults} from './goalBudget.ts'
+import type {ProductionLimits} from '../contracts.ts'
 import {ProjectStore} from './projectStore.ts'
 import {startWorkflow} from './projectWorkflow.ts'
 
@@ -173,6 +174,10 @@ export class ProjectManager {
 
   goalBudget(value?:unknown) {
     return goalBudget(this.root,value)
+  }
+
+  settings(tokenBudget?:unknown,limits?:ProductionLimits) {
+    return {tokenBudget:this.goalBudget(tokenBudget),limits:productionLimits(this.root,limits),defaults}
   }
 
   get(id: string) {

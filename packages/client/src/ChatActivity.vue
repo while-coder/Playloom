@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import {computed} from 'vue'
+import {computed,reactive} from 'vue'
 import {Check,ChevronDown,CircleAlert,CircleMinus,Clock3,ListChecks,Terminal} from 'lucide-vue-next'
-import type {ChatMessage} from '@playloom/server/contracts'
+import type {ChatMessage,ToolActivity} from '@playloom/server/contracts'
 import {commandDisplay} from './commandDisplay'
 
-const props=defineProps<{message:ChatMessage,expanded?:boolean}>()
+const props=defineProps<{message:ChatMessage,project:string}>()
+const outputs=reactive(new Map<string,string>())
+async function loadOutput(tool:ToolActivity){
+ const key=tool.outputRun+':'+tool.id
+ if(outputs.has(key)){outputs.delete(key);return}
+ const response=await fetch('/api/'+props.project+'/conversations/'+tool.outputSaver+'/output/'+tool.outputRun+'/'+encodeURIComponent(tool.id))
+ if(!response.ok)throw Error(await response.text())
+ outputs.set(key,await response.json())
+}
 const tools=computed(()=>props.message.tools ?? [])
-const rows=computed(()=>tools.value.map(tool=>({tool,view:tool.command?commandDisplay(tool.command):undefined})))
+const rows=computed(()=>tools.value.map(tool=>({tool,full:outputs.get(tool.outputRun+':'+tool.id),view:tool.command?commandDisplay(tool.command):undefined})))
 const running=computed(()=>tools.value.filter(tool=>tool.state==='执行中').length)
 const failures=computed(()=>tools.value.filter(tool=>tool.state==='失败').length)
 const completed=computed(()=>props.message.plan?.filter(step=>step.startsWith('✓')).length)
@@ -20,7 +28,7 @@ const toolStates={
 </script>
 
 <template>
- <details v-if="message.tools" class="activity tool-activity" :open="expanded||undefined">
+ <details v-if="message.tools" class="activity tool-activity">
   <summary>
    <span class="tool-icon"><Terminal :size="15" aria-hidden="true"/></span>
    <span class="title" :title="message.task">{{message.task || '工具调用'}}</span>
@@ -30,7 +38,7 @@ const toolStates={
    <ChevronDown :size="15" class="arrow" aria-hidden="true"/>
   </summary>
   <ul class="items" role="list">
-   <li v-for="{tool,view} in rows" :key="tool.id" :class="toolStates[tool.state].color">
+   <li v-for="{tool,view,full} in rows" :key="tool.id" :class="toolStates[tool.state].color">
     <component :is="view||tool.output||tool.cwd?'details':'div'" class="log">
      <component :is="view||tool.output||tool.cwd?'summary':'div'" class="item">
       <component :is="toolStates[tool.state].icon" :size="14" class="state-icon" aria-hidden="true"/>
@@ -43,7 +51,9 @@ const toolStates={
       <div v-if="tool.exitCode!=null">退出码　<code class="state">{{tool.exitCode}}</code></div>
       <template v-if="view">{{view.shell?view.shell+' 脚本':'命令'}}<pre tabindex="0">{{view.script}}</pre></template>
       <details v-if="tool.output" :open="tool.state==='失败'||undefined">
-       <summary>执行输出</summary><pre tabindex="0">{{tool.output}}</pre>
+       <summary>执行输出</summary>
+       <button v-if="tool.outputRun" @click="loadOutput(tool)">{{full?'收起完整输出':'加载完整输出'}}</button>
+       <pre tabindex="0">{{full??tool.output}}</pre>
       </details>
       <details v-if="view?.shell"><summary>原始命令</summary><pre tabindex="0">{{tool.command}}</pre></details>
      </div>

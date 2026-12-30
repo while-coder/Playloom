@@ -1,3 +1,8 @@
+export interface ProductionLimits {
+ parallelism:number
+ retries:number
+ polish:number
+}
 export interface SkillInfo {
  name:string
  description:string
@@ -14,6 +19,8 @@ export interface ToolActivity {
  cwd?:string
  exitCode?:number
  output?:string
+ outputSaver?:string
+ outputRun?:string
  state:'执行中'|'完成'|'失败'|'已停止'|'中断'
 }
 export interface ChatMessage {
@@ -49,6 +56,7 @@ export interface Concept {
  sources?:string[]
  questions?:{title:string,options:string[],multiple?:boolean}[]
  proposal?:{engine:string,reason:string,introduction:string,assets:string,visual:string}
+ illustrations?:string[]
  version?:string
 }
 export type ConceptAgent='research'|'design'|'illustration'
@@ -88,7 +96,7 @@ export interface Task {
  stage:number
  files:string[]
  status:string
- state:'等待'|'执行中'|'完成'|'失败'|'已停止'|'中断'
+ state:'等待'|'执行中'|'完成'|'失败'|'已停止'|'中断'|'已跳过'
  note?:string
  reply?:string
  steps:string[]
