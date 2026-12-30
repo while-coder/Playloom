@@ -6,8 +6,9 @@
       "type": "node",
       "request": "launch",
       "cwd": "${workspaceFolder}",
-      "program": "${workspaceFolder}/packages/server/src/index.ts",
-      "preLaunchTask": "Playloom: 构建调试前端",
+      "program": "${workspaceFolder}/packages/server/build/index.js",
+      "outFiles": ["${workspaceFolder}/packages/server/build/**/*.js"],
+      "preLaunchTask": "Playloom: 构建调试前后端",
       "env": {
         "PORT": "4174",
         "PLAYLOOM_DIST": ".debug/dist"

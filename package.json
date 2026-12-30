@@ -8,6 +8,7 @@
     "build": "pnpm -r run build",
     "start": "pnpm --filter @playloom/server start",
     "dev": "pnpm --filter @playloom/client build && pnpm --filter @playloom/server dev",
+    "debug:build": "pnpm --filter @playloom/server build && pnpm run debug:client",
     "debug:client": "node .vscode/prepare-chrome.mjs && pnpm --filter @playloom/client exec vite build --sourcemap --outDir ../../.debug/dist --emptyOutDir"
   }
 }

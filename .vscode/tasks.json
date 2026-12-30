@@ -2,12 +2,12 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Playloom: 构建调试前端",
+      "label": "Playloom: 构建调试前后端",
       "type": "shell",
       "command": "pnpm",
       "args": [
         "run",
-        "debug:client"
+        "debug:build"
       ],
       "options": {
         "cwd": "${workspaceFolder}"

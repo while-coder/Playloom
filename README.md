@@ -36,9 +36,9 @@ pnpm dev
 
 ## VS Code 调试
 
-用 VS Code 打开工作区根目录，首次使用先执行 `pnpm install`。按 F5 会构建带源码映射的前端，随后启动 TypeScript 服务并打开 Chrome。调试浏览器使用独立的 `.debug/chrome` 用户目录，停止服务端调试时会一并关闭。服务端可在 `src/httpServer.ts`、`src/project/projectWorkflow.ts` 或 `src/codex/codexThread.ts` 中设置断点。修改代码后重新启动调试。
+用 VS Code 打开工作区根目录，首次使用先执行 `pnpm install`。按 F5 会执行 `pnpm run debug:build`，依次构建带源码映射的后端和前端，随后启动 `packages/server/build/index.js` 并打开 Chrome。调试浏览器使用独立的 `.debug/chrome` 用户目录，停止服务端调试时会一并关闭。服务端可在 `src/httpServer.ts`、`src/project/projectWorkflow.ts` 或 `src/codex/codexThread.ts` 中设置断点。修改代码后重新启动调试。
 
-调试地址为 http://127.0.0.1:4174/ ，构建产物位于 .debug/dist。F5 调试与正常启动使用同一项目目录，请避免两个实例同时操作同一项目。
+调试地址为 http://127.0.0.1:4174/ ，前端构建产物位于 `.debug/dist`，后端构建产物位于 `packages/server/build`。F5 调试与正常启动使用同一项目目录，请避免两个实例同时操作同一项目。
 
 ## Skill 管理
 
