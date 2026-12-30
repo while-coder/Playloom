@@ -94,13 +94,15 @@ test('workflows link savers across restarts and moves', {timeout: 60000}, async 
   writeFileSync(fixture, `
 const send = msg => console.log(JSON.stringify(msg))
 const assignment = {feature:'game',title:'work',instruction:'build',files:[],stage:1}
-let thread, goal, resumed, continued=false
+let thread, goal, resumed, sandbox, continued=false
 require('node:readline').createInterface({input:process.stdin}).on('line', async line => {
   const {id,method,params} = JSON.parse(line)
   if(process.env.PLAYLOOM_TEST_MODEL && (id===2||id===3) && params.model!==process.env.PLAYLOOM_TEST_MODEL)
     throw Error('wrong model for '+method)
   if (id===1 || id===5) send({id,result:{}})
   if (id===2) {
+    sandbox=params.sandbox
+    if(params.approvalPolicy!=='never')throw Error('wrong approval policy')
     resumed=!!params.threadId
     if (params.threadId === 'expired') return send({id,error:{message:'expired'}})
     thread = params.threadId || require('node:crypto').randomUUID()
@@ -142,6 +144,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', async
     return
   }
   if (id===3) {
+    const fields=params.outputSchema?.properties
+    const readOnly=!!(fields?.questions||fields?.engine||fields?.tasks||fields?.passed)
+    if(sandbox!==(readOnly?'read-only':'danger-full-access'))throw Error('wrong thread sandbox')
+    if(params.sandboxPolicy?.type!==(readOnly?'readOnly':'dangerFullAccess'))throw Error('wrong turn sandbox')
+    if(readOnly && params.sandboxPolicy.networkAccess!==false)throw Error('wrong read-only network policy')
     if(params.input[0].text.includes('原生 Goal')||['blocked','limited'].includes(params.input[0].text)){
       send({id,result:{turn:{id:'work'}}})
       return

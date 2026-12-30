@@ -173,8 +173,17 @@ export class CodexTurn {
     const {cwd, options} = this.input
     const {thread} = this.session
     this.request(2, thread ? 'thread/resume' : 'thread/start', {
-      cwd, threadId: thread, model: options.model, sandbox: options.readonly ? 'read-only' : 'workspace-write', approvalPolicy: 'never',
+      cwd, threadId: thread, model: options.model, sandbox: options.readonly ? 'read-only' : 'danger-full-access', approvalPolicy: 'never',
       developerInstructions: options.instructions, excludeTurns: thread ? true : undefined,
+    })
+  }
+
+  private startTurn(text: string, images: TurnInput['images'], outputSchema?: unknown) {
+    const {cwd, options} = this.input
+    this.request(3, 'turn/start', {
+      threadId: this.session.thread, cwd, model: options.model, outputSchema,
+      sandboxPolicy: options.readonly ? {type: 'readOnly', networkAccess: false} : {type: 'dangerFullAccess'},
+      input: [{type: 'text', text}, ...images.map(({path}) => ({type: 'localImage', path}))],
     })
   }
 
@@ -215,15 +224,12 @@ export class CodexTurn {
     if (id === 1 || id === 5) {
       this.openThread()
     } else if (id === 2) {
-      const {cwd, prompt, images, options} = this.input
+      const {prompt, images, options} = this.input
       const thread = result.thread.id
       session.thread = thread
       this.record({type: 'thread', thread})
       session.status = '正在构思'
-      this.request(3, 'turn/start', {
-        threadId: thread, cwd, model: options.model, outputSchema: options.goal ? undefined : options.schema,
-        input: [{type: 'text', text: prompt}, ...images.map(({path}) => ({type: 'localImage', path}))],
-      })
+      this.startTurn(prompt, images, options.goal ? undefined : options.schema)
     } else if (id === 7) {
       const status = result.goal?.status
       if (status === 'active') {
@@ -239,10 +245,7 @@ export class CodexTurn {
           ? '仅按指定结构返回刚才的中文结果 reply 和实机回放操作 actions，不执行新工作。'
           : '用中文简述实际交付、验证结果和遗留问题，不执行新工作。'
         this.record({type: 'steer', text})
-        this.request(3, 'turn/start', {
-          threadId: session.thread, cwd: this.input.cwd, model: this.input.options.model, outputSchema: this.input.options.schema,
-          input: [{type: 'text', text}],
-        })
+        this.startTurn(text, [], this.input.options.schema)
       } else {
         session.goalStop = status
         this.finish('Goal 未完成（' + (status ?? '目标不存在') + '）')
